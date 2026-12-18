@@ -21,14 +21,28 @@ export interface BatchQuoteResult {
   fetchedAt: number;
 }
 
+export type IndexTimeframe = 'day' | 'week' | 'month' | 'year';
+
+export interface IndexCandle {
+  timestamp: number;
+  label: string;
+  fullDate: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
 export interface MarketIndexDefinition {
   id: 'KOSPI' | 'KOSDAQ' | 'NASDAQ' | 'DOW';
   symbol: string;
   name: string;
   market: 'KRX' | 'US';
+  timeZone: string;
 }
 
 export interface MarketIndexQuote extends MarketIndexDefinition {
+  timeframe: IndexTimeframe;
   price: number | null;
   previousClose: number | null;
   change: number | null;
@@ -36,14 +50,15 @@ export interface MarketIndexQuote extends MarketIndexDefinition {
   dayHigh: number | null;
   dayLow: number | null;
   marketTime: number | null;
+  candles: IndexCandle[];
   error?: string;
 }
 
 export const MARKET_INDICES: MarketIndexDefinition[] = [
-  { id: 'KOSPI', symbol: '^KS11', name: '코스피 지수', market: 'KRX' },
-  { id: 'KOSDAQ', symbol: '^KQ11', name: '코스닥 지수', market: 'KRX' },
-  { id: 'NASDAQ', symbol: '^IXIC', name: '나스닥 지수', market: 'US' },
-  { id: 'DOW', symbol: '^DJI', name: '다우 지수', market: 'US' },
+  { id: 'KOSPI', symbol: '^KS11', name: '코스피 지수', market: 'KRX', timeZone: 'Asia/Seoul' },
+  { id: 'KOSDAQ', symbol: '^KQ11', name: '코스닥 지수', market: 'KRX', timeZone: 'Asia/Seoul' },
+  { id: 'NASDAQ', symbol: '^IXIC', name: '나스닥 지수', market: 'US', timeZone: 'America/New_York' },
+  { id: 'DOW', symbol: '^DJI', name: '다우 지수', market: 'US', timeZone: 'America/New_York' },
 ];
 
 interface YahooChartResponse {
@@ -52,12 +67,22 @@ interface YahooChartResponse {
       meta?: {
         symbol?: string;
         currency?: string;
+        exchangeTimezoneName?: string;
         regularMarketPrice?: number;
         chartPreviousClose?: number;
         previousClose?: number;
         regularMarketDayHigh?: number;
         regularMarketDayLow?: number;
         regularMarketTime?: number;
+      };
+      timestamp?: number[];
+      indicators?: {
+        quote?: Array<{
+          open?: Array<number | null>;
+          high?: Array<number | null>;
+          low?: Array<number | null>;
+          close?: Array<number | null>;
+        }>;
       };
     }>;
     error?: {
@@ -129,8 +154,12 @@ async function fetchJsonWithProxyFallback<T>(localPath: string, remoteUrl: strin
 /**
  * Yahoo Finance 차트 API에서 단일 심볼의 현재가를 조회합니다.
  */
-async function fetchYahooChart(symbol: string): Promise<LiveQuoteResult | null> {
-  const path = `/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1d`;
+async function fetchYahooChart(
+  symbol: string,
+  interval = '1d',
+  range = '1d',
+): Promise<{ quote: LiveQuoteResult | null; rawResult?: NonNullable<YahooChartResponse['chart']>['result'] }> {
+  const path = `/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${encodeURIComponent(interval)}&range=${encodeURIComponent(range)}`;
   const data = await fetchJsonWithProxyFallback<YahooChartResponse>(
     `/api/yahoo${path}`,
     `https://query1.finance.yahoo.com${path}`,
@@ -139,7 +168,7 @@ async function fetchYahooChart(symbol: string): Promise<LiveQuoteResult | null> 
   const meta = data?.chart?.result?.[0]?.meta;
   const price = meta?.regularMarketPrice;
   if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
-    return null;
+    return { quote: null };
   }
 
   const prevClose =
@@ -150,21 +179,167 @@ async function fetchYahooChart(symbol: string): Promise<LiveQuoteResult | null> 
         : null;
 
   return {
-    positionKey: '',
-    symbol: meta?.symbol ?? symbol,
-    price,
-    previousClose: prevClose,
-    dayHigh:
-      typeof meta?.regularMarketDayHigh === 'number' && Number.isFinite(meta.regularMarketDayHigh)
-        ? meta.regularMarketDayHigh
-        : null,
-    dayLow:
-      typeof meta?.regularMarketDayLow === 'number' && Number.isFinite(meta.regularMarketDayLow)
-        ? meta.regularMarketDayLow
-        : null,
-    currency: meta?.currency ?? '',
-    marketTime: typeof meta?.regularMarketTime === 'number' ? meta.regularMarketTime : null,
+    quote: {
+      positionKey: '',
+      symbol: meta?.symbol ?? symbol,
+      price,
+      previousClose: prevClose,
+      dayHigh:
+        typeof meta?.regularMarketDayHigh === 'number' && Number.isFinite(meta.regularMarketDayHigh)
+          ? meta.regularMarketDayHigh
+          : null,
+      dayLow:
+        typeof meta?.regularMarketDayLow === 'number' && Number.isFinite(meta.regularMarketDayLow)
+          ? meta.regularMarketDayLow
+          : null,
+      currency: meta?.currency ?? '',
+      marketTime: typeof meta?.regularMarketTime === 'number' ? meta.regularMarketTime : null,
+    },
+    rawResult: data?.chart?.result,
   };
+}
+
+/**
+ * 타임스탬프를 시장 타임존 기준 날짜 문자열로 포맷팅합니다.
+ */
+function formatDateInTimeZone(
+  epochSeconds: number,
+  timeZone: string,
+): { year: string; month: string; day: string } {
+  const formatted = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(epochSeconds * 1000));
+  const [year, month, day] = formatted.split('-');
+  return { year, month, day };
+}
+
+/**
+ * Yahoo Finance 차트 응답을 일·주·월·년 단위 OHLC 캔들 배열로 변환합니다.
+ */
+function extractCandles(
+  rawResult: NonNullable<YahooChartResponse['chart']>['result'] | undefined,
+  timeframe: IndexTimeframe,
+  fallbackTimeZone: string,
+): IndexCandle[] {
+  const entry = rawResult?.[0];
+  if (!entry) return [];
+
+  const timeZone = entry.meta?.exchangeTimezoneName || fallbackTimeZone;
+  const timestamps = entry.timestamp ?? [];
+  const quote = entry.indicators?.quote?.[0];
+  if (!quote || timestamps.length === 0) return [];
+
+  const rawBars: Array<{
+    timestamp: number;
+    year: string;
+    month: string;
+    day: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+  }> = [];
+
+  for (let i = 0; i < timestamps.length; i += 1) {
+    const ts = timestamps[i];
+    const open = quote.open?.[i];
+    const high = quote.high?.[i];
+    const low = quote.low?.[i];
+    const close = quote.close?.[i];
+
+    if (
+      typeof ts !== 'number' ||
+      typeof open !== 'number' ||
+      typeof high !== 'number' ||
+      typeof low !== 'number' ||
+      typeof close !== 'number' ||
+      !Number.isFinite(open) ||
+      !Number.isFinite(high) ||
+      !Number.isFinite(low) ||
+      !Number.isFinite(close)
+    ) {
+      continue;
+    }
+
+    const { year, month, day } = formatDateInTimeZone(ts, timeZone);
+    rawBars.push({ timestamp: ts, year, month, day, open, high, low, close });
+  }
+
+  if (timeframe === 'year') {
+    // 월봉 데이터를 연도별로 집계하여 연봉(OHLC) 생성
+    const byYear = new Map<string, IndexCandle>();
+    for (const bar of rawBars) {
+      const existing = byYear.get(bar.year);
+      if (!existing) {
+        byYear.set(bar.year, {
+          timestamp: bar.timestamp,
+          label: `${bar.year}년`,
+          fullDate: `${bar.year}년`,
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+        });
+      } else {
+        existing.high = Math.max(existing.high, bar.high);
+        existing.low = Math.min(existing.low, bar.low);
+        existing.close = bar.close;
+        existing.timestamp = bar.timestamp;
+      }
+    }
+    return Array.from(byYear.values());
+  }
+
+  return rawBars.map((bar) => {
+    if (timeframe === 'day') {
+      return {
+        timestamp: bar.timestamp,
+        label: `${bar.month}/${bar.day}`,
+        fullDate: `${bar.year}-${bar.month}-${bar.day}`,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+      };
+    }
+    if (timeframe === 'week') {
+      return {
+        timestamp: bar.timestamp,
+        label: `${bar.year.slice(2)}.${bar.month}`,
+        fullDate: `${bar.year}-${bar.month}-${bar.day} (주봉)`,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+      };
+    }
+    return {
+      timestamp: bar.timestamp,
+      label: `${bar.year.slice(2)}.${bar.month}`,
+      fullDate: `${bar.year}-${bar.month} (월봉)`,
+      open: bar.open,
+      high: bar.high,
+      low: bar.low,
+      close: bar.close,
+    };
+  });
+}
+
+function getTimeframeQueryParams(timeframe: IndexTimeframe): { interval: string; range: string } {
+  switch (timeframe) {
+    case 'week':
+      return { interval: '1wk', range: '1y' };
+    case 'month':
+      return { interval: '1mo', range: '5y' };
+    case 'year':
+      return { interval: '1mo', range: '10y' };
+    case 'day':
+    default:
+      return { interval: '1d', range: '3mo' };
+  }
 }
 
 /**
@@ -172,9 +347,9 @@ async function fetchYahooChart(symbol: string): Promise<LiveQuoteResult | null> 
  */
 export async function fetchUsdKrwRate(): Promise<number | null> {
   try {
-    const res = await fetchYahooChart('KRW=X');
-    if (res && Number.isFinite(res.price) && res.price > 0) {
-      return res.price;
+    const { quote } = await fetchYahooChart('KRW=X');
+    if (quote && Number.isFinite(quote.price) && quote.price > 0) {
+      return quote.price;
     }
     return null;
   } catch {
@@ -183,21 +358,24 @@ export async function fetchUsdKrwRate(): Promise<number | null> {
 }
 
 /**
- * 주요 4대 시장 지수(코스피, 코스닥, 나스닥, 다우)의 실시간 시세를 일괄 조회합니다.
+ * 주요 4대 시장 지수(코스피, 코스닥, 나스닥, 다우)의 실시간 시세와 지정된 단위(일/주/월/년) 캔들 데이터를 조회합니다.
  */
-export async function fetchMarketIndices(): Promise<{
+export async function fetchMarketIndices(timeframe: IndexTimeframe = 'day'): Promise<{
   indices: MarketIndexQuote[];
   usdKrwRate: number | null;
   fetchedAt: number;
 }> {
+  const { interval, range } = getTimeframeQueryParams(timeframe);
+
   const [usdKrwRate, ...results] = await Promise.all([
     fetchUsdKrwRate(),
     ...MARKET_INDICES.map(async (def): Promise<MarketIndexQuote> => {
       try {
-        const quote = await fetchYahooChart(def.symbol);
+        const { quote, rawResult } = await fetchYahooChart(def.symbol, interval, range);
         if (!quote) {
           return {
             ...def,
+            timeframe,
             price: null,
             previousClose: null,
             change: null,
@@ -205,10 +383,12 @@ export async function fetchMarketIndices(): Promise<{
             dayHigh: null,
             dayLow: null,
             marketTime: null,
+            candles: [],
             error: '지수 데이터를 불러오지 못했습니다.',
           };
         }
 
+        const candles = extractCandles(rawResult, timeframe, def.timeZone);
         const change =
           quote.previousClose !== null ? quote.price - quote.previousClose : null;
         const changePercent =
@@ -218,6 +398,7 @@ export async function fetchMarketIndices(): Promise<{
 
         return {
           ...def,
+          timeframe,
           price: quote.price,
           previousClose: quote.previousClose,
           change,
@@ -225,10 +406,12 @@ export async function fetchMarketIndices(): Promise<{
           dayHigh: quote.dayHigh,
           dayLow: quote.dayLow,
           marketTime: quote.marketTime,
+          candles,
         };
       } catch (err) {
         return {
           ...def,
+          timeframe,
           price: null,
           previousClose: null,
           change: null,
@@ -236,6 +419,7 @@ export async function fetchMarketIndices(): Promise<{
           dayHigh: null,
           dayLow: null,
           marketTime: null,
+          candles: [],
           error: err instanceof Error ? err.message : '조회 오류',
         };
       }
@@ -356,13 +540,13 @@ export async function fetchQuoteForPosition(
   const cachedSymbol = cache[positionKey];
 
   const trySymbol = async (symbol: string): Promise<LiveQuoteResult | null> => {
-    const result = await fetchYahooChart(symbol);
-    if (!result) return null;
-    if (result.currency && result.currency.toUpperCase() !== currency) {
+    const { quote } = await fetchYahooChart(symbol);
+    if (!quote) return null;
+    if (quote.currency && quote.currency.toUpperCase() !== currency) {
       return null;
     }
     return {
-      ...result,
+      ...quote,
       positionKey,
     };
   };

@@ -34,6 +34,7 @@ import {
   fetchMarketIndices,
   fetchPortfolioQuotes,
   MARKET_INDICES,
+  type IndexTimeframe,
   type LiveQuoteResult,
   type MarketIndexQuote,
 } from './utils/marketData';
@@ -88,6 +89,7 @@ const NAV_ITEMS: Array<{
 function createInitialIndices(): MarketIndexQuote[] {
   return MARKET_INDICES.map((def) => ({
     ...def,
+    timeframe: 'day',
     price: null,
     previousClose: null,
     change: null,
@@ -95,6 +97,7 @@ function createInitialIndices(): MarketIndexQuote[] {
     dayHigh: null,
     dayLow: null,
     marketTime: null,
+    candles: [],
   }));
 }
 
@@ -157,6 +160,7 @@ export default function App() {
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
   const [lastQuoteSyncAt, setLastQuoteSyncAt] = useState<number | null>(null);
 
+  const [indexTimeframe, setIndexTimeframe] = useState<IndexTimeframe>('day');
   const [marketIndices, setMarketIndices] = useState<MarketIndexQuote[]>(createInitialIndices);
   const [isRefreshingIndices, setIsRefreshingIndices] = useState(false);
   const [lastIndexSyncAt, setLastIndexSyncAt] = useState<number | null>(null);
@@ -175,10 +179,15 @@ export default function App() {
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const isFetchingQuotesRef = useRef(false);
   const isFetchingIndicesRef = useRef(false);
-  const hasInitialIndexFetchRef = useRef(false);
+  const lastFetchedIndexTimeframeRef = useRef<IndexTimeframe | null>(null);
   const lastFetchedSignatureRef = useRef<string>('');
   const nextRefreshAtRef = useRef<number>(Date.now() + AUTO_REFRESH_SECONDS * 1000);
   const allPositionsRef = useRef<PortfolioPosition[]>([]);
+  const indexTimeframeRef = useRef<IndexTimeframe>('day');
+
+  useEffect(() => {
+    indexTimeframeRef.current = indexTimeframe;
+  }, [indexTimeframe]);
 
   // 거래 내역, 현재가, 자동 갱신 설정, 환율 localStorage 저장
   useEffect(() => {
@@ -263,7 +272,8 @@ export default function App() {
     }
   }, []);
 
-  const refreshIndices = useCallback(async () => {
+  const refreshIndices = useCallback(async (tf?: IndexTimeframe) => {
+    const targetTimeframe = tf ?? indexTimeframeRef.current;
     if (isFetchingIndicesRef.current) {
       return;
     }
@@ -271,7 +281,7 @@ export default function App() {
     isFetchingIndicesRef.current = true;
     setIsRefreshingIndices(true);
     try {
-      const result = await fetchMarketIndices();
+      const result = await fetchMarketIndices(targetTimeframe);
       setMarketIndices(result.indices);
       if (result.usdKrwRate !== null) {
         setUsdKrwRate(result.usdKrwRate);
@@ -285,13 +295,13 @@ export default function App() {
     }
   }, []);
 
-  // 앱 최초 진입 시 4대 주요 시장 지수 1회 조회
+  // 앱 최초 진입 및 단위(일/주/월/년) 변경 시 4대 주요 시장 지수 조회
   useEffect(() => {
-    if (!hasInitialIndexFetchRef.current) {
-      hasInitialIndexFetchRef.current = true;
-      void refreshIndices();
+    if (lastFetchedIndexTimeframeRef.current !== indexTimeframe) {
+      lastFetchedIndexTimeframeRef.current = indexTimeframe;
+      void refreshIndices(indexTimeframe);
     }
-  }, [refreshIndices]);
+  }, [indexTimeframe, refreshIndices]);
 
   // 보유 종목 변경 또는 자동 갱신 활성화 시 보유 종목 시세 즉시 조회
   useEffect(() => {
@@ -1050,276 +1060,268 @@ export default function App() {
 
           {/* 메인 콘텐츠 영역 */}
           {activeMenu === 'indices' ? (
-            <div className="mx-auto max-w-3xl">
-              <MarketIndicesPanel
-                indices={marketIndices}
-                usdKrwRate={usdKrwRate}
-                isRefreshing={isRefreshingIndices}
-                autoRefreshEnabled={autoRefreshEnabled}
-                lastUpdatedAt={lastIndexSyncAt}
-                secondsUntilRefresh={secondsUntilRefresh}
-                onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
-                onRefreshNow={() => void refreshIndices()}
-              />
-            </div>
+            <MarketIndicesPanel
+              indices={marketIndices}
+              timeframe={indexTimeframe}
+              onTimeframeChange={setIndexTimeframe}
+              usdKrwRate={usdKrwRate}
+              isRefreshing={isRefreshingIndices}
+              autoRefreshEnabled={autoRefreshEnabled}
+              lastUpdatedAt={lastIndexSyncAt}
+              secondsUntilRefresh={secondsUntilRefresh}
+              onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
+              onRefreshNow={() => void refreshIndices(indexTimeframe)}
+            />
           ) : (
-            <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-              <div
-                className={`space-y-5 ${
-                  activeMenu === 'dashboard' ? 'xl:col-span-8' : 'xl:col-span-12'
-                }`}
-              >
-                {/* 포트폴리오 표 */}
-                {showPortfolioSection && (
-                  <PortfolioTable
-                    positions={filteredSortedPositions}
-                    currencyFilter={currencyFilter}
-                    usdKrwRate={usdKrwRate}
-                    unifiedWeights={unifiedWeights}
-                    krwSummary={krwSummary}
-                    usdSummary={usdSummary}
-                    availableSectors={availableSectors}
-                    sectorFilter={sectorFilter}
-                    onSectorFilterChange={setSectorFilter}
-                    sortField={sortField}
-                    sortDirection={sortDirection}
-                    onSortChange={handleSortChange}
-                    onCurrentPriceChange={handleCurrentPriceChange}
-                    liveQuotes={liveQuotes}
-                    quoteErrors={quoteErrors}
-                    isRefreshingQuotes={isRefreshingQuotes}
-                    autoRefreshEnabled={autoRefreshEnabled}
-                    onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
-                    onRefreshQuotes={() => {
-                      void refreshQuotes(allPositions);
-                      void refreshIndices();
-                    }}
-                    lastQuoteSyncAt={lastQuoteSyncAt}
-                    secondsUntilRefresh={secondsUntilRefresh}
-                  />
-                )}
+            <div className="space-y-5">
+              {/* 전체 대시보드에서 주요 시장 지수 (일/주/월/년 2열 나란히 캔들차트) */}
+              {activeMenu === 'dashboard' && (
+                <MarketIndicesPanel
+                  indices={marketIndices}
+                  timeframe={indexTimeframe}
+                  onTimeframeChange={setIndexTimeframe}
+                  usdKrwRate={usdKrwRate}
+                  isRefreshing={isRefreshingIndices}
+                  autoRefreshEnabled={autoRefreshEnabled}
+                  lastUpdatedAt={lastIndexSyncAt}
+                  secondsUntilRefresh={secondsUntilRefresh}
+                  onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
+                  onRefreshNow={() => void refreshIndices(indexTimeframe)}
+                />
+              )}
 
-                {/* 섹터별 비중 차트 (도넛 + 바) */}
-                {showSectorSection && (
-                  <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <div className="mb-4 flex items-center justify-between">
+              {/* 포트폴리오 표 */}
+              {showPortfolioSection && (
+                <PortfolioTable
+                  positions={filteredSortedPositions}
+                  currencyFilter={currencyFilter}
+                  usdKrwRate={usdKrwRate}
+                  unifiedWeights={unifiedWeights}
+                  krwSummary={krwSummary}
+                  usdSummary={usdSummary}
+                  availableSectors={availableSectors}
+                  sectorFilter={sectorFilter}
+                  onSectorFilterChange={setSectorFilter}
+                  sortField={sortField}
+                  sortDirection={sortDirection}
+                  onSortChange={handleSortChange}
+                  onCurrentPriceChange={handleCurrentPriceChange}
+                  liveQuotes={liveQuotes}
+                  quoteErrors={quoteErrors}
+                  isRefreshingQuotes={isRefreshingQuotes}
+                  autoRefreshEnabled={autoRefreshEnabled}
+                  onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
+                  onRefreshQuotes={() => {
+                    void refreshQuotes(allPositions);
+                    void refreshIndices(indexTimeframe);
+                  }}
+                  lastQuoteSyncAt={lastQuoteSyncAt}
+                  secondsUntilRefresh={secondsUntilRefresh}
+                />
+              )}
+
+              {/* 섹터별 비중 차트 (도넛 + 바) */}
+              {showSectorSection && (
+                <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <div className="mb-4 flex items-center justify-between">
+                    <div>
+                      <h2 className="text-base font-semibold text-slate-900">
+                        분야(섹터)별 비중 (
+                        {currencyFilter === 'ALL' ? '원화 환산 통합' : currencyFilter})
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        현재가 입력 종목은 평가금액, 미입력 종목은 매입원금 기준으로 비중을
+                        계산합니다.
+                      </p>
+                    </div>
+                  </div>
+
+                  {sectorAllocations.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-slate-400">
+                      보유 종목이 추가되면 섹터별 비중 차트가 표시됩니다.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-12">
+                      <div className="flex justify-center md:col-span-4">
+                        <div
+                          className="relative flex h-40 w-40 items-center justify-center rounded-full shadow-inner"
+                          style={{ background: donutGradient }}
+                        >
+                          <div className="flex h-24 w-24 flex-col items-center justify-center rounded-full bg-white text-center shadow-sm">
+                            <span className="text-[11px] text-slate-400">섹터 수</span>
+                            <span className="text-lg font-bold text-slate-900 tabular-nums">
+                              {sectorAllocations.length}개
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2.5 md:col-span-8">
+                        {sectorAllocations.map((item, idx) => {
+                          const color = SECTOR_COLORS[idx % SECTOR_COLORS.length];
+                          const displayCurrency: Currency =
+                            currencyFilter === 'USD' ? 'USD' : 'KRW';
+                          return (
+                            <div key={item.sector} className="space-y-1">
+                              <div className="flex items-center justify-between text-xs">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className="inline-block h-2.5 w-2.5 rounded-full"
+                                    style={{ backgroundColor: color }}
+                                  />
+                                  <span className="font-semibold text-slate-800">
+                                    {item.sector}
+                                  </span>
+                                  <span className="text-[11px] text-slate-400">
+                                    ({item.count}종목)
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-3 tabular-nums">
+                                  <span className="text-slate-600">
+                                    {formatCurrency(item.amount, displayCurrency)}
+                                  </span>
+                                  <span className="w-12 text-right font-semibold text-slate-900">
+                                    {item.weight.toFixed(1)}%
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                                <div
+                                  className="h-full rounded-full transition-all"
+                                  style={{
+                                    width: `${Math.min(100, Math.max(1.5, item.weight))}%`,
+                                    backgroundColor: color,
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* 거래 입력 폼 & 거래 내역 목록 */}
+              {showLedgerSection && (
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                  <div className="lg:col-span-5">
+                    <TransactionForm
+                      transactions={transactions}
+                      editingTransaction={editingTransaction}
+                      defaultCurrency={formDefaultCurrency}
+                      onSave={handleSaveTransaction}
+                      onCancelEdit={() => setEditingTransaction(null)}
+                    />
+                  </div>
+
+                  <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h2 className="text-base font-semibold text-slate-900">
-                          분야(섹터)별 비중 (
-                          {currencyFilter === 'ALL' ? '원화 환산 통합' : currencyFilter})
+                          거래 내역 장부 ({displayedTransactions.length}건)
                         </h2>
                         <p className="text-xs text-slate-500">
-                          현재가 입력 종목은 평가금액, 미입력 종목은 매입원금 기준으로 비중을
-                          계산합니다.
+                          기록을 수정하거나 삭제하면 포트폴리오가 자동 재계산됩니다.
                         </p>
+                      </div>
+
+                      <div className="flex rounded-xl bg-slate-100 p-0.5">
+                        {(['ALL', 'KRW', 'USD'] as const).map((curr) => (
+                          <button
+                            key={curr}
+                            type="button"
+                            onClick={() => setHistoryFilterCurrency(curr)}
+                            className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                              historyFilterCurrency === curr
+                                ? 'bg-white text-slate-900 shadow-sm'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {curr === 'ALL' ? '전체' : curr}
+                          </button>
+                        ))}
                       </div>
                     </div>
 
-                    {sectorAllocations.length === 0 ? (
-                      <p className="py-6 text-center text-xs text-slate-400">
-                        보유 종목이 추가되면 섹터별 비중 차트가 표시됩니다.
-                      </p>
+                    {displayedTransactions.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-xs text-slate-400">
+                        등록된 거래 내역이 없습니다.
+                      </div>
                     ) : (
-                      <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-12">
-                        <div className="flex justify-center md:col-span-4">
-                          <div
-                            className="relative flex h-40 w-40 items-center justify-center rounded-full shadow-inner"
-                            style={{ background: donutGradient }}
-                          >
-                            <div className="flex h-24 w-24 flex-col items-center justify-center rounded-full bg-white text-center shadow-sm">
-                              <span className="text-[11px] text-slate-400">섹터 수</span>
-                              <span className="text-lg font-bold text-slate-900 tabular-nums">
-                                {sectorAllocations.length}개
-                              </span>
-                            </div>
-                          </div>
-                        </div>
+                      <div className="max-h-[460px] space-y-2 overflow-y-auto pr-1">
+                        {displayedTransactions.map((tx) => {
+                          const isEditingRow = editingTransaction?.id === tx.id;
+                          const totalAmt = tx.price * tx.quantity;
+                          return (
+                            <div
+                              key={tx.id}
+                              className={`flex items-start justify-between gap-3 rounded-xl border p-3 transition ${
+                                isEditingRow
+                                  ? 'border-indigo-400 bg-indigo-50/40'
+                                  : 'border-slate-100 bg-slate-50/50 hover:border-slate-200 hover:bg-white'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
+                                      tx.type === 'BUY'
+                                        ? 'bg-emerald-100 text-emerald-700'
+                                        : 'bg-rose-100 text-rose-700'
+                                    }`}
+                                  >
+                                    {tx.type === 'BUY' ? '매수' : '매도'}
+                                  </span>
+                                  <span className="font-semibold text-slate-900">{tx.ticker}</span>
+                                  <span className="rounded-full bg-slate-200/70 px-2 py-0.5 text-[11px] text-slate-700">
+                                    {tx.sector}
+                                  </span>
+                                  <span className="text-[11px] text-slate-400">{tx.date}</span>
+                                </div>
 
-                        <div className="space-y-2.5 md:col-span-8">
-                          {sectorAllocations.map((item, idx) => {
-                            const color = SECTOR_COLORS[idx % SECTOR_COLORS.length];
-                            const displayCurrency: Currency =
-                              currencyFilter === 'USD' ? 'USD' : 'KRW';
-                            return (
-                              <div key={item.sector} className="space-y-1">
-                                <div className="flex items-center justify-between text-xs">
-                                  <div className="flex items-center gap-2">
-                                    <span
-                                      className="inline-block h-2.5 w-2.5 rounded-full"
-                                      style={{ backgroundColor: color }}
-                                    />
-                                    <span className="font-semibold text-slate-800">
-                                      {item.sector}
-                                    </span>
-                                    <span className="text-[11px] text-slate-400">
-                                      ({item.count}종목)
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center gap-3 tabular-nums">
-                                    <span className="text-slate-600">
-                                      {formatCurrency(item.amount, displayCurrency)}
-                                    </span>
-                                    <span className="w-12 text-right font-semibold text-slate-900">
-                                      {item.weight.toFixed(1)}%
-                                    </span>
-                                  </div>
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-600 tabular-nums">
+                                  <span>
+                                    단가 {formatCurrency(tx.price, tx.currency)} ×{' '}
+                                    {formatNumber(tx.quantity)}주
+                                  </span>
+                                  <span className="font-semibold text-slate-800">
+                                    합계 {formatCurrency(totalAmt, tx.currency)}
+                                  </span>
                                 </div>
-                                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                                  <div
-                                    className="h-full rounded-full transition-all"
-                                    style={{
-                                      width: `${Math.min(100, Math.max(1.5, item.weight))}%`,
-                                      backgroundColor: color,
-                                    }}
-                                  />
-                                </div>
+
+                                {tx.memo && (
+                                  <p className="truncate text-[11px] text-slate-500">
+                                    메모: {tx.memo}
+                                  </p>
+                                )}
                               </div>
-                            );
-                          })}
-                        </div>
+
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingTransaction(tx)}
+                                  title="거래 수정"
+                                  className="rounded-lg p-1.5 text-slate-500 transition hover:bg-indigo-50 hover:text-indigo-600"
+                                >
+                                  <Edit3 className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTransaction(tx)}
+                                  title="거래 삭제"
+                                  className="rounded-lg p-1.5 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </section>
-                )}
-
-                {/* 거래 입력 폼 & 거래 내역 목록 */}
-                {showLedgerSection && (
-                  <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-                    <div className="lg:col-span-5">
-                      <TransactionForm
-                        transactions={transactions}
-                        editingTransaction={editingTransaction}
-                        defaultCurrency={formDefaultCurrency}
-                        onSave={handleSaveTransaction}
-                        onCancelEdit={() => setEditingTransaction(null)}
-                      />
-                    </div>
-
-                    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7">
-                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h2 className="text-base font-semibold text-slate-900">
-                            거래 내역 장부 ({displayedTransactions.length}건)
-                          </h2>
-                          <p className="text-xs text-slate-500">
-                            기록을 수정하거나 삭제하면 포트폴리오가 자동 재계산됩니다.
-                          </p>
-                        </div>
-
-                        <div className="flex rounded-xl bg-slate-100 p-0.5">
-                          {(['ALL', 'KRW', 'USD'] as const).map((curr) => (
-                            <button
-                              key={curr}
-                              type="button"
-                              onClick={() => setHistoryFilterCurrency(curr)}
-                              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                                historyFilterCurrency === curr
-                                  ? 'bg-white text-slate-900 shadow-sm'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
-                            >
-                              {curr === 'ALL' ? '전체' : curr}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {displayedTransactions.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-xs text-slate-400">
-                          등록된 거래 내역이 없습니다.
-                        </div>
-                      ) : (
-                        <div className="max-h-[460px] space-y-2 overflow-y-auto pr-1">
-                          {displayedTransactions.map((tx) => {
-                            const isEditingRow = editingTransaction?.id === tx.id;
-                            const totalAmt = tx.price * tx.quantity;
-                            return (
-                              <div
-                                key={tx.id}
-                                className={`flex items-start justify-between gap-3 rounded-xl border p-3 transition ${
-                                  isEditingRow
-                                    ? 'border-indigo-400 bg-indigo-50/40'
-                                    : 'border-slate-100 bg-slate-50/50 hover:border-slate-200 hover:bg-white'
-                                }`}
-                              >
-                                <div className="min-w-0 flex-1 space-y-1">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span
-                                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
-                                        tx.type === 'BUY'
-                                          ? 'bg-emerald-100 text-emerald-700'
-                                          : 'bg-rose-100 text-rose-700'
-                                      }`}
-                                    >
-                                      {tx.type === 'BUY' ? '매수' : '매도'}
-                                    </span>
-                                    <span className="font-semibold text-slate-900">{tx.ticker}</span>
-                                    <span className="rounded-full bg-slate-200/70 px-2 py-0.5 text-[11px] text-slate-700">
-                                      {tx.sector}
-                                    </span>
-                                    <span className="text-[11px] text-slate-400">{tx.date}</span>
-                                  </div>
-
-                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-600 tabular-nums">
-                                    <span>
-                                      단가 {formatCurrency(tx.price, tx.currency)} ×{' '}
-                                      {formatNumber(tx.quantity)}주
-                                    </span>
-                                    <span className="font-semibold text-slate-800">
-                                      합계 {formatCurrency(totalAmt, tx.currency)}
-                                    </span>
-                                  </div>
-
-                                  {tx.memo && (
-                                    <p className="truncate text-[11px] text-slate-500">
-                                      메모: {tx.memo}
-                                    </p>
-                                  )}
-                                </div>
-
-                                <div className="flex shrink-0 items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingTransaction(tx)}
-                                    title="거래 수정"
-                                    className="rounded-lg p-1.5 text-slate-500 transition hover:bg-indigo-50 hover:text-indigo-600"
-                                  >
-                                    <Edit3 className="h-3.5 w-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteTransaction(tx)}
-                                    title="거래 삭제"
-                                    className="rounded-lg p-1.5 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </section>
-                  </div>
-                )}
-              </div>
-
-              {/* 우측 주요 시장 지수 패널 (전체 대시보드 모드) */}
-              {activeMenu === 'dashboard' && (
-                <div className="xl:col-span-4">
-                  <div className="xl:sticky xl:top-20">
-                    <MarketIndicesPanel
-                      indices={marketIndices}
-                      usdKrwRate={usdKrwRate}
-                      isRefreshing={isRefreshingIndices}
-                      autoRefreshEnabled={autoRefreshEnabled}
-                      lastUpdatedAt={lastIndexSyncAt}
-                      secondsUntilRefresh={secondsUntilRefresh}
-                      onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
-                      onRefreshNow={() => void refreshIndices()}
-                    />
-                  </div>
                 </div>
               )}
             </div>
