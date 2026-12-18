@@ -15,6 +15,8 @@ export type TransactionType = 'BUY' | 'SELL';
 
 export type Currency = 'KRW' | 'USD';
 
+export type CurrencyFilter = 'ALL' | Currency;
+
 export interface Transaction {
   id: string;
   ticker: string;

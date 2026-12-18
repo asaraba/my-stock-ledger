@@ -1,5 +1,6 @@
 import type {
   Currency,
+  CurrencyFilter,
   CurrencySummary,
   CurrentPriceMap,
   PortfolioPosition,
@@ -236,6 +237,61 @@ export function calculatePortfolio(
 }
 
 /**
+ * 금액을 원화(KRW) 기준으로 환산합니다.
+ * USD의 경우 유효한 환율(usdKrwRate)이 전달될 때만 환산하고, 없으면 null을 반환합니다.
+ */
+export function convertToKrw(
+  amount: number,
+  currency: Currency,
+  usdKrwRate: number | null,
+): number | null {
+  if (currency === 'KRW') return amount;
+  if (usdKrwRate !== null && Number.isFinite(usdKrwRate) && usdKrwRate > 0) {
+    return amount * usdKrwRate;
+  }
+  return null;
+}
+
+/**
+ * 전체(KRW + USD) 보기에서 실시간 환율을 반영한 통합 비중(%) 맵을 계산합니다.
+ */
+export function calculateUnifiedWeights(
+  positions: PortfolioPosition[],
+  usdKrwRate: number | null,
+): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (positions.length === 0) return result;
+
+  const hasUsd = positions.some((p) => p.currency === 'USD');
+  const hasKrw = positions.some((p) => p.currency === 'KRW');
+
+  // 단일 통화만 있거나 환율 정보 없이 혼합된 경우에는 각 통화 내 비중 유지
+  if ((hasUsd && hasKrw && (!usdKrwRate || usdKrwRate <= 0)) || (!hasUsd || !hasKrw)) {
+    for (const pos of positions) {
+      result[pos.key] = pos.weight;
+    }
+    return result;
+  }
+
+  let totalKrw = 0;
+  const krwValues = new Map<string, number>();
+
+  for (const pos of positions) {
+    const rawVal = pos.marketValue ?? pos.totalCost;
+    const krwVal = convertToKrw(rawVal, pos.currency, usdKrwRate) ?? 0;
+    krwValues.set(pos.key, krwVal);
+    totalKrw += krwVal;
+  }
+
+  for (const pos of positions) {
+    const val = krwValues.get(pos.key) ?? 0;
+    result[pos.key] = totalKrw > EPSILON ? (val / totalKrw) * 100 : 0;
+  }
+
+  return result;
+}
+
+/**
  * 통화(KRW / USD)별로 분리된 포트폴리오 요약 통계를 계산합니다.
  * 서로 다른 통화의 금액을 임의로 합산하지 않습니다.
  */
@@ -285,18 +341,28 @@ export function summarizeByCurrency(
 }
 
 /**
- * 특정 통화의 섹터별 비중 데이터를 계산합니다.
+ * 특정 통화 또는 전체 통합(원화 환산) 기준 섹터별 비중 데이터를 계산합니다.
  */
 export function calculateSectorAllocations(
   positions: PortfolioPosition[],
-  currency: Currency,
+  currencyFilter: CurrencyFilter,
+  usdKrwRate: number | null = null,
 ): SectorAllocation[] {
-  const filtered = positions.filter((p) => p.currency === currency);
-  const sectorMap = new Map<string, { amount: number; count: number }>();
+  const filtered =
+    currencyFilter === 'ALL'
+      ? positions
+      : positions.filter((p) => p.currency === currencyFilter);
 
+  const sectorMap = new Map<string, { amount: number; count: number }>();
   let totalAmount = 0;
+
   for (const pos of filtered) {
-    const val = pos.marketValue ?? pos.totalCost;
+    const rawVal = pos.marketValue ?? pos.totalCost;
+    const val =
+      currencyFilter === 'ALL'
+        ? (convertToKrw(rawVal, pos.currency, usdKrwRate) ?? 0)
+        : rawVal;
+
     totalAmount += val;
     const prev = sectorMap.get(pos.sector) ?? { amount: 0, count: 0 };
     prev.amount += val;
@@ -315,12 +381,15 @@ export function calculateSectorAllocations(
 }
 
 /**
- * 포트폴리오 포지션 목록 정렬
+ * 포트폴리오 포지션 목록 정렬 (통합 보기 시 원화 환산 금액 및 통합 비중 기준 반영)
  */
 export function sortPositions(
   positions: PortfolioPosition[],
   field: SortField,
   direction: SortDirection,
+  currencyFilter: CurrencyFilter = 'KRW',
+  usdKrwRate: number | null = null,
+  unifiedWeights?: Record<string, number>,
 ): PortfolioPosition[] {
   const factor = direction === 'asc' ? 1 : -1;
 
@@ -328,8 +397,11 @@ export function sortPositions(
     switch (field) {
       case 'ticker':
         return a.ticker.localeCompare(b.ticker, 'ko') * factor;
-      case 'weight':
-        return (a.weight - b.weight) * factor;
+      case 'weight': {
+        const aW = unifiedWeights ? (unifiedWeights[a.key] ?? a.weight) : a.weight;
+        const bW = unifiedWeights ? (unifiedWeights[b.key] ?? b.weight) : b.weight;
+        return (aW - bW) * factor;
+      }
       case 'returnRate': {
         const aVal = a.returnRate ?? -Infinity;
         const bVal = b.returnRate ?? -Infinity;
@@ -338,8 +410,16 @@ export function sortPositions(
       }
       case 'amount':
       default: {
-        const aAmt = a.marketValue ?? a.totalCost;
-        const bAmt = b.marketValue ?? b.totalCost;
+        const aRaw = a.marketValue ?? a.totalCost;
+        const bRaw = b.marketValue ?? b.totalCost;
+        const aAmt =
+          currencyFilter === 'ALL'
+            ? (convertToKrw(aRaw, a.currency, usdKrwRate) ?? aRaw)
+            : aRaw;
+        const bAmt =
+          currencyFilter === 'ALL'
+            ? (convertToKrw(bRaw, b.currency, usdKrwRate) ?? bRaw)
+            : bRaw;
         return (aAmt - bAmt) * factor;
       }
     }

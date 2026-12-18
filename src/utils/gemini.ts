@@ -35,6 +35,7 @@ export interface AskPortfolioAdvisorParams {
   krwSummary: CurrencySummary;
   usdSummary: CurrencySummary;
   transactions: Transaction[];
+  usdKrwRate?: number | null;
 }
 
 export interface AskPortfolioAdvisorResult {
@@ -43,18 +44,22 @@ export interface AskPortfolioAdvisorResult {
 }
 
 /**
- * 현재 보유 포트폴리오 현황(통화별 구분)과 최근 거래 내역을 AI 상담용 컨텍스트 문자열로 직렬화합니다.
- * KRW와 USD 자산은 절대 임의로 합산하지 않고 통화별로 분리해 전달합니다.
+ * 현재 보유 포트폴리오 현황(통화별 구분 + 실시간 환율 정보)과 최근 거래 내역을 AI 상담용 컨텍스트 문자열로 직렬화합니다.
+ * KRW와 USD 자산은 임의로 1:1 합산하지 않고 통화별로 분리해 전달합니다.
  */
 export function buildPortfolioContext(
   positions: PortfolioPosition[],
   krwSummary: CurrencySummary,
   usdSummary: CurrencySummary,
   transactions: Transaction[],
+  usdKrwRate: number | null = null,
 ): string {
   const lines: string[] = [];
   lines.push('아래는 사용자의 최신 주식 포트폴리오 및 거래 내역 스냅샷입니다.');
-  lines.push('KRW(원화) 자산과 USD(달러) 자산은 통화가 다르므로 절대 단순 합산하지 마세요.');
+  if (usdKrwRate && usdKrwRate > 0) {
+    lines.push(`참고 실시간 환율: 1 USD = ${usdKrwRate.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}원`);
+  }
+  lines.push('KRW(원화) 자산과 USD(달러) 자산은 통화별 수치를 구분해 설명하고, 통합 합산 시에만 위 환율을 적용하세요.');
   lines.push('');
 
   const appendCurrencySection = (label: string, summary: CurrencySummary) => {
@@ -160,6 +165,7 @@ export async function askPortfolioAdvisor({
   krwSummary,
   usdSummary,
   transactions,
+  usdKrwRate = null,
 }: AskPortfolioAdvisorParams): Promise<AskPortfolioAdvisorResult> {
   const trimmedKey = apiKey.trim();
   if (!trimmedKey) {
@@ -176,13 +182,13 @@ export async function askPortfolioAdvisor({
     krwSummary,
     usdSummary,
     transactions,
+    usdKrwRate,
   );
 
   const systemInstruction = [
     '당신은 개인 투자자를 돕는 차분하고 객관적인 주식 포트폴리오 분석 어드바이저입니다.',
     '반드시 한국어로 답변하고, 제공된 실제 보유 내역 수치에 근거해 구체적으로 분석하세요.',
     '투자 권유나 매수/매도 단정이 아니라 리스크 요인, 섹터 집중도, 분산/리밸런싱 관점의 참고 정보를 제공하세요.',
-    '원화(KRW)와 달러(USD) 금액은 환율을 임의로 가정해 합산하지 말고 각각 구분해 설명하세요.',
     '',
     portfolioSnapshot,
   ].join('\n');

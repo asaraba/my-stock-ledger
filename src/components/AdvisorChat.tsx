@@ -25,6 +25,7 @@ interface AdvisorChatProps {
   krwSummary: CurrencySummary;
   usdSummary: CurrencySummary;
   transactions: Transaction[];
+  usdKrwRate?: number | null;
 }
 
 const API_KEY_STORAGE_KEY = 'stock_ledger_gemini_api_key_v1';
@@ -164,6 +165,7 @@ export const AdvisorChat: React.FC<AdvisorChatProps> = ({
   krwSummary,
   usdSummary,
   transactions,
+  usdKrwRate = null,
 }) => {
   const [apiKey, setApiKey] = useState<string>(() => {
     try {
@@ -241,6 +243,7 @@ export const AdvisorChat: React.FC<AdvisorChatProps> = ({
         krwSummary,
         usdSummary,
         transactions,
+        usdKrwRate,
       });
 
       setPreviousInteractionId(result.interactionId);
