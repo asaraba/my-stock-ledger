@@ -1,44 +1,13 @@
 import React, { useState } from 'react';
-import {
-  Activity,
-  DollarSign,
-  Radio,
-  RefreshCw,
-} from 'lucide-react';
-import type {
-  IndexCandle,
-  IndexTimeframe,
-  MarketIndexQuote,
-} from '../utils/marketData';
+import { Activity, DollarSign, RefreshCw } from 'lucide-react';
+import type { IndexCandle, MarketIndexQuote } from '../utils/marketData';
 
 interface MarketIndicesPanelProps {
   indices: MarketIndexQuote[];
-  timeframe: IndexTimeframe;
-  onTimeframeChange: (tf: IndexTimeframe) => void;
   usdKrwRate: number | null;
   isRefreshing: boolean;
-  autoRefreshEnabled: boolean;
   lastUpdatedAt: number | null;
-  secondsUntilRefresh: number;
-  onToggleAutoRefresh: () => void;
   onRefreshNow: () => void;
-}
-
-const TIMEFRAME_BUTTONS: Array<{
-  value: IndexTimeframe;
-  label: string;
-}> = [
-  { value: 'day', label: '일봉' },
-  { value: 'week', label: '주봉' },
-  { value: 'month', label: '월봉' },
-  { value: 'year', label: '년봉' },
-];
-
-function formatCountdown(totalSeconds: number): string {
-  const safe = Math.max(0, Math.floor(totalSeconds));
-  const min = Math.floor(safe / 60);
-  const sec = safe % 60;
-  return `${min}:${String(sec).padStart(2, '0')}`;
 }
 
 function formatIndexNumber(value: number): string {
@@ -59,7 +28,7 @@ function formatCompactAxisNumber(value: number): string {
 }
 
 /**
- * 우측 사이드바 2열 배치에 맞춘 컴팩트 SVG 캔들 차트
+ * 우측 사이드바 2열 배치에 맞춘 컴팩트 일봉(SVG) 캔들 차트
  * - 상승(양봉): 빨간색(#ef4444) / 하락(음봉): 파란색(#2563eb)
  */
 const CompactCandlestickChart: React.FC<{
@@ -71,7 +40,7 @@ const CompactCandlestickChart: React.FC<{
   if (candles.length === 0) {
     return (
       <div className="flex h-28 items-center justify-center rounded-lg border border-dashed border-slate-200 bg-white text-[11px] text-slate-400">
-        {isLoading ? '불러오는 중...' : '데이터 없음'}
+        {isLoading ? '일봉 불러오는 중...' : '새로고침을 눌러 일봉을 조회하세요'}
       </div>
     );
   }
@@ -151,7 +120,7 @@ const CompactCandlestickChart: React.FC<{
         onMouseLeave={() => setHoveredIdx(null)}
         className="h-28 w-full select-none rounded-lg border border-slate-100 bg-white"
         role="img"
-        aria-label="지수 캔들 차트"
+        aria-label="지수 일봉 차트"
       >
         {yTicks.map((tick, i) => (
           <g key={i}>
@@ -248,14 +217,9 @@ const CompactCandlestickChart: React.FC<{
 
 export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
   indices,
-  timeframe,
-  onTimeframeChange,
   usdKrwRate,
   isRefreshing,
-  autoRefreshEnabled,
   lastUpdatedAt,
-  secondsUntilRefresh,
-  onToggleAutoRefresh,
   onRefreshNow,
 }) => {
   const lastSyncLabel = lastUpdatedAt
@@ -276,7 +240,12 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
               <Activity className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-slate-900">주요 시장 지수</h2>
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-sm font-bold text-slate-900">주요 시장 지수</h2>
+                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                  일봉 고정
+                </span>
+              </div>
               <p className="text-[11px] text-slate-500">코스피 · 코스닥 · 나스닥 · 다우</p>
             </div>
           </div>
@@ -285,111 +254,70 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
             type="button"
             onClick={onRefreshNow}
             disabled={isRefreshing}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-300 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            <RefreshCw className={`h-3 w-3 ${isRefreshing ? 'animate-spin' : ''}`} />
-            {isRefreshing ? '갱신 중...' : '새로고침'}
+            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+            {isRefreshing ? '조회 중...' : '새로고침'}
           </button>
         </div>
 
-        {/* 일봉 / 주봉 / 월봉 / 년봉 클릭 버튼 */}
-        <div className="mt-3 flex items-center justify-between gap-2">
-          <div
-            role="tablist"
-            aria-label="차트 봉 단위 선택"
-            className="grid flex-1 grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1"
-          >
-            {TIMEFRAME_BUTTONS.map((btn) => {
-              const active = timeframe === btn.value;
-              return (
-                <button
-                  key={btn.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => onTimeframeChange(btn.value)}
-                  className={`rounded-lg py-1.5 text-xs font-bold transition ${
-                    active
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
-                  }`}
-                >
-                  {btn.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 5분 자동 업데이트 상태 */}
+        {/* 수동 갱신 안내 및 최근 반영 시각 */}
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-2.5 py-1.5 text-[11px]">
-          <button
-            type="button"
-            onClick={onToggleAutoRefresh}
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-semibold transition ${
-              autoRefreshEnabled
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                : 'border-slate-200 bg-white text-slate-500'
-            }`}
-          >
-            <Radio
-              className={`h-2.5 w-2.5 ${
-                autoRefreshEnabled ? 'animate-pulse text-emerald-600' : 'text-slate-400'
-              }`}
-            />
-            5분 자동 {autoRefreshEnabled ? 'ON' : 'OFF'}
-          </button>
-
+          <span className="font-medium text-slate-600">
+            일봉 차트 고정 · 버튼 클릭 시에만 갱신
+          </span>
           <span className="text-slate-500 tabular-nums">
-            {lastSyncLabel ? `${lastSyncLabel}` : '조회 중'}
-            {autoRefreshEnabled ? ` · ${formatCountdown(secondsUntilRefresh)} 후` : ''}
+            {lastSyncLabel ? `최근 반영 ${lastSyncLabel}` : '미조회 (새로고침 클릭)'}
           </span>
         </div>
       </div>
 
-      {/* 2개씩 나란히(2열) 컴팩트 캔들 차트 그리드 */}
+      {/* 2개씩 나란히(2열) 일봉 캔들 차트 그리드 */}
       <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2">
         {indices.map((idx) => (
-            <article
-              key={idx.id}
-              className="rounded-xl border border-slate-200/90 bg-slate-50/50 p-2.5 transition hover:border-indigo-200"
-            >
-              {/* 지수 카드 헤더 */}
-              <div className="mb-2 flex items-start justify-between gap-1">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1">
-                    <span
-                      className={`rounded px-1 py-0.5 text-[9px] font-bold ${
-                        idx.market === 'KRX'
-                          ? 'bg-indigo-50 text-indigo-700'
-                          : 'bg-sky-50 text-sky-700'
-                      }`}
-                    >
-                      {idx.market}
-                    </span>
-                    <h3 className="truncate text-xs font-bold text-slate-900">{idx.name}</h3>
-                  </div>
-                  <div className="font-mono text-[10px] text-slate-400">{idx.symbol}</div>
-                </div>
-
-                {idx.price !== null ? (
-                  <div className="text-right tabular-nums">
-                    <div className="text-sm font-bold text-slate-900">
-                      {formatIndexNumber(idx.price)}
-                    </div>
-                  </div>
-                ) : (
-                  <span className="text-[10px] text-slate-400">
-                    {idx.error ? '오류' : '...'}
+          <article
+            key={idx.id}
+            className="rounded-xl border border-slate-200/90 bg-slate-50/50 p-2.5 transition hover:border-indigo-200"
+          >
+            {/* 지수 카드 헤더 (지수 수치만 표시, 등락 퍼센트 미표시) */}
+            <div className="mb-2 flex items-start justify-between gap-1">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1">
+                  <span
+                    className={`rounded px-1 py-0.5 text-[9px] font-bold ${
+                      idx.market === 'KRX'
+                        ? 'bg-indigo-50 text-indigo-700'
+                        : 'bg-sky-50 text-sky-700'
+                    }`}
+                  >
+                    {idx.market}
                   </span>
-                )}
+                  <h3 className="truncate text-xs font-bold text-slate-900">{idx.name}</h3>
+                </div>
+                <div className="font-mono text-[10px] text-slate-400">
+                  {idx.symbol}
+                  {idx.tradedAtLabel ? ` · ${idx.tradedAtLabel}` : ''}
+                </div>
               </div>
 
-              {/* 컴팩트 캔들 차트 */}
-              <CompactCandlestickChart candles={idx.candles} isLoading={isRefreshing} />
+              {idx.price !== null ? (
+                <div className="text-right tabular-nums">
+                  <div className="text-sm font-bold text-slate-900">
+                    {formatIndexNumber(idx.price)}
+                  </div>
+                </div>
+              ) : (
+                <span className="text-[10px] text-slate-400">
+                  {idx.error ? '오류' : '대기'}
+                </span>
+              )}
+            </div>
 
-              {idx.error && <p className="mt-1 text-[10px] text-rose-600">{idx.error}</p>}
-            </article>
+            {/* 컴팩트 일봉 캔들 차트 */}
+            <CompactCandlestickChart candles={idx.candles} isLoading={isRefreshing} />
+
+            {idx.error && <p className="mt-1 text-[10px] text-rose-600">{idx.error}</p>}
+          </article>
         ))}
       </div>
 
@@ -406,7 +334,7 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
                 })}원`
-              : '조회 중...'}
+              : '미조회'}
           </span>
         </div>
       </div>

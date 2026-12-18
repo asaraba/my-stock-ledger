@@ -34,7 +34,6 @@ import {
   fetchMarketIndices,
   fetchPortfolioQuotes,
   MARKET_INDICES,
-  type IndexTimeframe,
   type LiveQuoteResult,
   type MarketIndexQuote,
 } from './utils/marketData';
@@ -89,14 +88,13 @@ const NAV_ITEMS: Array<{
 function createInitialIndices(): MarketIndexQuote[] {
   return MARKET_INDICES.map((def) => ({
     ...def,
-    timeframe: 'day',
     price: null,
     previousClose: null,
     change: null,
     changePercent: null,
     dayHigh: null,
     dayLow: null,
-    marketTime: null,
+    tradedAtLabel: null,
     candles: [],
   }));
 }
@@ -160,7 +158,6 @@ export default function App() {
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
   const [lastQuoteSyncAt, setLastQuoteSyncAt] = useState<number | null>(null);
 
-  const [indexTimeframe, setIndexTimeframe] = useState<IndexTimeframe>('day');
   const [marketIndices, setMarketIndices] = useState<MarketIndexQuote[]>(createInitialIndices);
   const [isRefreshingIndices, setIsRefreshingIndices] = useState(false);
   const [lastIndexSyncAt, setLastIndexSyncAt] = useState<number | null>(null);
@@ -179,15 +176,9 @@ export default function App() {
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const isFetchingQuotesRef = useRef(false);
   const isFetchingIndicesRef = useRef(false);
-  const lastFetchedIndexTimeframeRef = useRef<IndexTimeframe | null>(null);
   const lastFetchedSignatureRef = useRef<string>('');
   const nextRefreshAtRef = useRef<number>(Date.now() + AUTO_REFRESH_SECONDS * 1000);
   const allPositionsRef = useRef<PortfolioPosition[]>([]);
-  const indexTimeframeRef = useRef<IndexTimeframe>('day');
-
-  useEffect(() => {
-    indexTimeframeRef.current = indexTimeframe;
-  }, [indexTimeframe]);
 
   // 거래 내역, 현재가, 자동 갱신 설정, 환율 localStorage 저장
   useEffect(() => {
@@ -272,8 +263,7 @@ export default function App() {
     }
   }, []);
 
-  const refreshIndices = useCallback(async (tf?: IndexTimeframe) => {
-    const targetTimeframe = tf ?? indexTimeframeRef.current;
+  const refreshIndices = useCallback(async () => {
     if (isFetchingIndicesRef.current) {
       return;
     }
@@ -281,27 +271,17 @@ export default function App() {
     isFetchingIndicesRef.current = true;
     setIsRefreshingIndices(true);
     try {
-      const result = await fetchMarketIndices(targetTimeframe);
+      const result = await fetchMarketIndices();
       setMarketIndices(result.indices);
       if (result.usdKrwRate !== null) {
         setUsdKrwRate(result.usdKrwRate);
       }
       setLastIndexSyncAt(result.fetchedAt);
-      nextRefreshAtRef.current = Date.now() + AUTO_REFRESH_SECONDS * 1000;
-      setSecondsUntilRefresh(AUTO_REFRESH_SECONDS);
     } finally {
       isFetchingIndicesRef.current = false;
       setIsRefreshingIndices(false);
     }
   }, []);
-
-  // 앱 최초 진입 및 단위(일/주/월/년) 변경 시 4대 주요 시장 지수 조회
-  useEffect(() => {
-    if (lastFetchedIndexTimeframeRef.current !== indexTimeframe) {
-      lastFetchedIndexTimeframeRef.current = indexTimeframe;
-      void refreshIndices(indexTimeframe);
-    }
-  }, [indexTimeframe, refreshIndices]);
 
   // 보유 종목 변경 또는 자동 갱신 활성화 시 보유 종목 시세 즉시 조회
   useEffect(() => {
@@ -318,9 +298,9 @@ export default function App() {
     }
   }, [autoRefreshEnabled, positionsSignature, refreshQuotes]);
 
-  // 5분(300초) 주기 카운트다운 및 보유 종목 시세 + 4대 지수 동시 자동 업데이트
+  // 5분(300초) 주기 카운트다운 및 보유 종목 시세 자동 업데이트 (주요 시장 지수는 버튼 클릭 시에만 수동 갱신)
   useEffect(() => {
-    if (!autoRefreshEnabled) {
+    if (!autoRefreshEnabled || allPositions.length === 0) {
       return;
     }
 
@@ -334,7 +314,6 @@ export default function App() {
       if (remaining === 0) {
         nextRefreshAtRef.current = Date.now() + AUTO_REFRESH_SECONDS * 1000;
         setSecondsUntilRefresh(AUTO_REFRESH_SECONDS);
-        void refreshIndices();
         if (allPositionsRef.current.length > 0) {
           void refreshQuotes(allPositionsRef.current);
         }
@@ -342,7 +321,7 @@ export default function App() {
     }, 1000);
 
     return () => window.clearInterval(timerId);
-  }, [autoRefreshEnabled, refreshIndices, refreshQuotes]);
+  }, [autoRefreshEnabled, allPositions.length, refreshQuotes]);
 
   const krwSummary = useMemo(
     () => summarizeByCurrency(allPositions, 'KRW'),
@@ -1063,15 +1042,10 @@ export default function App() {
             <div className="mx-auto max-w-3xl">
               <MarketIndicesPanel
                 indices={marketIndices}
-                timeframe={indexTimeframe}
-                onTimeframeChange={setIndexTimeframe}
                 usdKrwRate={usdKrwRate}
                 isRefreshing={isRefreshingIndices}
-                autoRefreshEnabled={autoRefreshEnabled}
                 lastUpdatedAt={lastIndexSyncAt}
-                secondsUntilRefresh={secondsUntilRefresh}
-                onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
-                onRefreshNow={() => void refreshIndices(indexTimeframe)}
+                onRefreshNow={() => void refreshIndices()}
               />
             </div>
           ) : (
@@ -1104,7 +1078,6 @@ export default function App() {
                     onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
                     onRefreshQuotes={() => {
                       void refreshQuotes(allPositions);
-                      void refreshIndices(indexTimeframe);
                     }}
                     lastQuoteSyncAt={lastQuoteSyncAt}
                     secondsUntilRefresh={secondsUntilRefresh}
@@ -1323,15 +1296,10 @@ export default function App() {
                   <div className="xl:sticky xl:top-20">
                     <MarketIndicesPanel
                       indices={marketIndices}
-                      timeframe={indexTimeframe}
-                      onTimeframeChange={setIndexTimeframe}
                       usdKrwRate={usdKrwRate}
                       isRefreshing={isRefreshingIndices}
-                      autoRefreshEnabled={autoRefreshEnabled}
                       lastUpdatedAt={lastIndexSyncAt}
-                      secondsUntilRefresh={secondsUntilRefresh}
-                      onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
-                      onRefreshNow={() => void refreshIndices(indexTimeframe)}
+                      onRefreshNow={() => void refreshIndices()}
                     />
                   </div>
                 </div>

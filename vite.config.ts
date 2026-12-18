@@ -18,6 +18,22 @@ const MARKET_PROXY_CONFIG = {
       'User-Agent': 'Mozilla/5.0',
     },
   },
+  '/api/naver-api': {
+    target: 'https://api.stock.naver.com',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/naver-api/, ''),
+    headers: {
+      'User-Agent': 'Mozilla/5.0',
+    },
+  },
+  '/api/naver-poll': {
+    target: 'https://polling.finance.naver.com',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/naver-poll/, ''),
+    headers: {
+      'User-Agent': 'Mozilla/5.0',
+    },
+  },
 };
 
 export default defineConfig({

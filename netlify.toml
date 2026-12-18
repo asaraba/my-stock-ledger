@@ -16,6 +16,18 @@
   force = true
 
 [[redirects]]
+  from = "/api/naver-api/*"
+  to = "/.netlify/functions/naver-api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/naver-poll/*"
+  to = "/.netlify/functions/naver-poll/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
