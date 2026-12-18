@@ -333,12 +333,12 @@ function getTimeframeQueryParams(timeframe: IndexTimeframe): { interval: string;
     case 'week':
       return { interval: '1wk', range: '1y' };
     case 'month':
-      return { interval: '1mo', range: '5y' };
+      return { interval: '1mo', range: '3y' };
     case 'year':
       return { interval: '1mo', range: '10y' };
     case 'day':
     default:
-      return { interval: '1d', range: '3mo' };
+      return { interval: '1d', range: '2mo' };
   }
 }
 
