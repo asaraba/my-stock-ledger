@@ -21,6 +21,8 @@ export interface BatchQuoteResult {
   fetchedAt: number;
 }
 
+export type IndexTimeframe = 'day' | 'week' | 'month' | 'year';
+
 export interface IndexCandle {
   timestamp: number;
   label: string;
@@ -34,12 +36,14 @@ export interface IndexCandle {
 export interface MarketIndexDefinition {
   id: 'KOSPI' | 'KOSDAQ' | 'NASDAQ' | 'DOW';
   symbol: string;
+  yahooSymbol: string;
   name: string;
   market: 'KRX' | 'US';
   timeZone: string;
 }
 
 export interface MarketIndexQuote extends MarketIndexDefinition {
+  timeframe: IndexTimeframe;
   price: number | null;
   previousClose: number | null;
   change: number | null;
@@ -52,10 +56,38 @@ export interface MarketIndexQuote extends MarketIndexDefinition {
 }
 
 export const MARKET_INDICES: MarketIndexDefinition[] = [
-  { id: 'KOSPI', symbol: 'KOSPI', name: '코스피 지수', market: 'KRX', timeZone: 'Asia/Seoul' },
-  { id: 'KOSDAQ', symbol: 'KOSDAQ', name: '코스닥 지수', market: 'KRX', timeZone: 'Asia/Seoul' },
-  { id: 'NASDAQ', symbol: '.IXIC', name: '나스닥 지수', market: 'US', timeZone: 'America/New_York' },
-  { id: 'DOW', symbol: '.DJI', name: '다우 지수', market: 'US', timeZone: 'America/New_York' },
+  {
+    id: 'KOSPI',
+    symbol: 'KOSPI',
+    yahooSymbol: '^KS11',
+    name: '코스피 지수',
+    market: 'KRX',
+    timeZone: 'Asia/Seoul',
+  },
+  {
+    id: 'KOSDAQ',
+    symbol: 'KOSDAQ',
+    yahooSymbol: '^KQ11',
+    name: '코스닥 지수',
+    market: 'KRX',
+    timeZone: 'Asia/Seoul',
+  },
+  {
+    id: 'NASDAQ',
+    symbol: '.IXIC',
+    yahooSymbol: '^IXIC',
+    name: '나스닥 지수',
+    market: 'US',
+    timeZone: 'America/New_York',
+  },
+  {
+    id: 'DOW',
+    symbol: '.DJI',
+    yahooSymbol: '^DJI',
+    name: '다우 지수',
+    market: 'US',
+    timeZone: 'America/New_York',
+  },
 ];
 
 interface YahooChartResponse {
@@ -194,7 +226,7 @@ async function fetchJsonWithProxyFallback<T>(localPath: string, remoteUrl: strin
 }
 
 /**
- * Yahoo Finance 차트 API에서 단일 심볼의 현재가 및 일봉 데이터를 조회합니다.
+ * Yahoo Finance 차트 API에서 단일 심볼의 시세/캔들 데이터를 조회합니다.
  */
 async function fetchYahooChart(
   symbol: string,
@@ -258,19 +290,36 @@ function formatDateInTimeZone(
   return { year, month, day };
 }
 
-function formatNaverDateRange(): { startDateTime: string; endDateTime: string } {
+function formatNaverDateRange(timeframe: IndexTimeframe): {
+  period: 'day' | 'week' | 'month';
+  startDateTime: string;
+  endDateTime: string;
+} {
   const end = new Date();
-  const start = new Date(end.getTime() - 62 * 24 * 60 * 60 * 1000);
-  const toYmd = (d: Date) => {
-    const formatted = new Intl.DateTimeFormat('en-CA', {
+  const daysBack =
+    timeframe === 'day'
+      ? 62
+      : timeframe === 'week'
+        ? 365
+        : timeframe === 'month'
+          ? 365 * 3
+          : 365 * 10;
+  const start = new Date(end.getTime() - daysBack * 24 * 60 * 60 * 1000);
+  const toYmd = (d: Date) =>
+    new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Seoul',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
-    }).format(d);
-    return formatted.replace(/-/g, '');
-  };
+    })
+      .format(d)
+      .replace(/-/g, '');
+
+  const period =
+    timeframe === 'day' ? 'day' : timeframe === 'week' ? 'week' : 'month';
+
   return {
+    period,
     startDateTime: `${toYmd(start)}0000`,
     endDateTime: `${toYmd(end)}2359`,
   };
@@ -283,15 +332,39 @@ function formatTradedAtLabel(isoString?: string | null): string | null {
   return `${match[2]}/${match[3]} ${match[4]}`;
 }
 
+function aggregateCandlesByYear(candles: IndexCandle[]): IndexCandle[] {
+  const byYear = new Map<string, IndexCandle>();
+  for (const c of candles) {
+    const year = c.fullDate.slice(0, 4);
+    const existing = byYear.get(year);
+    if (!existing) {
+      byYear.set(year, {
+        timestamp: c.timestamp,
+        label: `${year.slice(2)}년`,
+        fullDate: `${year}년`,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      });
+    } else {
+      existing.high = Math.max(existing.high, c.high);
+      existing.low = Math.min(existing.low, c.low);
+      existing.close = c.close;
+      existing.timestamp = c.timestamp;
+    }
+  }
+  return Array.from(byYear.values());
+}
+
 /**
- * 네이버 증권 실시간 API를 통해 코스피·코스닥 지수 및 일봉(2개월) 데이터를 조회합니다.
- * 실시간 폴링 데이터(지연 0초)를 당일 일봉 캔들에 반영하여 새로고침 시 즉시 최신 지수를 반영합니다.
+ * 네이버 증권 실시간 API를 통해 코스피·코스닥 지수 및 일/주/월/년봉 데이터를 조회합니다.
  */
-async function fetchKoreanIndicesFromNaver(): Promise<{
+async function fetchKoreanIndicesFromNaver(timeframe: IndexTimeframe): Promise<{
   KOSPI?: MarketIndexQuote;
   KOSDAQ?: MarketIndexQuote;
 }> {
-  const { startDateTime, endDateTime } = formatNaverDateRange();
+  const { period, startDateTime, endDateTime } = formatNaverDateRange(timeframe);
 
   const [realtimeData, kospiChart, kosdaqChart] = await Promise.all([
     fetchJsonWithProxyFallback<NaverRealtimeResponse>(
@@ -299,12 +372,12 @@ async function fetchKoreanIndicesFromNaver(): Promise<{
       'https://polling.finance.naver.com/api/realtime/domestic/index/KOSPI,KOSDAQ',
     ),
     fetchJsonWithProxyFallback<NaverDomesticChartItem[]>(
-      `/api/naver-api/chart/domestic/index/KOSPI/day?startDateTime=${startDateTime}&endDateTime=${endDateTime}`,
-      `https://api.stock.naver.com/chart/domestic/index/KOSPI/day?startDateTime=${startDateTime}&endDateTime=${endDateTime}`,
+      `/api/naver-api/chart/domestic/index/KOSPI/${period}?startDateTime=${startDateTime}&endDateTime=${endDateTime}`,
+      `https://api.stock.naver.com/chart/domestic/index/KOSPI/${period}?startDateTime=${startDateTime}&endDateTime=${endDateTime}`,
     ),
     fetchJsonWithProxyFallback<NaverDomesticChartItem[]>(
-      `/api/naver-api/chart/domestic/index/KOSDAQ/day?startDateTime=${startDateTime}&endDateTime=${endDateTime}`,
-      `https://api.stock.naver.com/chart/domestic/index/KOSDAQ/day?startDateTime=${startDateTime}&endDateTime=${endDateTime}`,
+      `/api/naver-api/chart/domestic/index/KOSDAQ/${period}?startDateTime=${startDateTime}&endDateTime=${endDateTime}`,
+      `https://api.stock.naver.com/chart/domestic/index/KOSDAQ/${period}?startDateTime=${startDateTime}&endDateTime=${endDateTime}`,
     ),
   ]);
 
@@ -318,7 +391,7 @@ async function fetchKoreanIndicesFromNaver(): Promise<{
     const liveHigh = parseNumericString(rt?.highPrice);
     const liveLow = parseNumericString(rt?.lowPrice);
 
-    const candles: IndexCandle[] = [];
+    let candles: IndexCandle[] = [];
     for (const item of chartItems) {
       if (
         !item.localDate ||
@@ -334,7 +407,7 @@ async function fetchKoreanIndicesFromNaver(): Promise<{
       const d = item.localDate.slice(6, 8);
       candles.push({
         timestamp: Date.parse(`${y}-${m}-${d}T00:00:00+09:00`) / 1000,
-        label: `${m}/${d}`,
+        label: timeframe === 'day' ? `${m}/${d}` : `${y.slice(2)}.${m}`,
         fullDate: `${y}-${m}-${d}`,
         open: item.openPrice,
         high: item.highPrice,
@@ -343,27 +416,35 @@ async function fetchKoreanIndicesFromNaver(): Promise<{
       });
     }
 
-    // 실시간 폴링의 당일 시세로 마지막 일봉 캔들 동기화
-    if (rt?.localTradedAt && livePrice !== null) {
+    if (timeframe === 'year') {
+      candles = aggregateCandlesByYear(candles);
+    }
+
+    // 실시간 폴링 최신가로 마지막 캔들 동기화
+    if (rt?.localTradedAt && livePrice !== null && candles.length > 0) {
       const rtDate = rt.localTradedAt.slice(0, 10);
-      const m = rtDate.slice(5, 7);
-      const d = rtDate.slice(8, 10);
       const last = candles[candles.length - 1];
-      if (last && last.fullDate === rtDate) {
+      if (timeframe === 'day') {
+        if (last.fullDate === rtDate) {
+          last.close = livePrice;
+          if (liveOpen !== null) last.open = liveOpen;
+          if (liveHigh !== null) last.high = Math.max(last.high, liveHigh, livePrice);
+          if (liveLow !== null) last.low = Math.min(last.low, liveLow, livePrice);
+        } else {
+          candles.push({
+            timestamp: Date.parse(`${rtDate}T00:00:00+09:00`) / 1000,
+            label: `${rtDate.slice(5, 7)}/${rtDate.slice(8, 10)}`,
+            fullDate: rtDate,
+            open: liveOpen ?? livePrice,
+            high: liveHigh ?? livePrice,
+            low: liveLow ?? livePrice,
+            close: livePrice,
+          });
+        }
+      } else {
         last.close = livePrice;
-        if (liveOpen !== null) last.open = liveOpen;
         if (liveHigh !== null) last.high = Math.max(last.high, liveHigh, livePrice);
         if (liveLow !== null) last.low = Math.min(last.low, liveLow, livePrice);
-      } else {
-        candles.push({
-          timestamp: Date.parse(`${rtDate}T00:00:00+09:00`) / 1000,
-          label: `${m}/${d}`,
-          fullDate: rtDate,
-          open: liveOpen ?? livePrice,
-          high: liveHigh ?? livePrice,
-          low: liveLow ?? livePrice,
-          close: livePrice,
-        });
       }
     }
 
@@ -372,6 +453,7 @@ async function fetchKoreanIndicesFromNaver(): Promise<{
 
     return {
       ...def,
+      timeframe,
       price: latestClose,
       previousClose: candles.length >= 2 ? candles[candles.length - 2].close : null,
       change: parseNumericString(rt?.compareToPreviousClosePrice),
@@ -393,80 +475,96 @@ async function fetchKoreanIndicesFromNaver(): Promise<{
 }
 
 /**
- * 네이버 증권 해외지수 API를 통해 나스닥·다우 지수 및 일봉 데이터를 조회합니다.
+ * 네이버 증권 해외지수 API(일봉) 및 Yahoo Finance(주/월/년봉)를 조합해 나스닥·다우 지수를 조회합니다.
  */
-async function fetchUsIndexFromNaver(def: MarketIndexDefinition): Promise<MarketIndexQuote> {
-  const path = `/index/${encodeURIComponent(def.symbol)}/price?page=1&pageSize=45`;
-  const rows = await fetchJsonWithProxyFallback<NaverWorldPriceItem[]>(
-    `/api/naver-api${path}`,
-    `https://api.stock.naver.com${path}`,
-  );
+async function fetchUsIndex(
+  def: MarketIndexDefinition,
+  timeframe: IndexTimeframe,
+): Promise<MarketIndexQuote> {
+  // 최신 실시간/종가 기준 데이터는 네이버 해외지수 API에서 우선 확보
+  const naverPath = `/index/${encodeURIComponent(def.symbol)}/price?page=1&pageSize=${timeframe === 'day' ? 45 : 2}`;
+  const naverRows = await fetchJsonWithProxyFallback<NaverWorldPriceItem[]>(
+    `/api/naver-api${naverPath}`,
+    `https://api.stock.naver.com${naverPath}`,
+  ).catch(() => null);
 
-  if (!Array.isArray(rows) || rows.length === 0) {
-    throw new Error(`${def.name} 데이터를 찾지 못했습니다.`);
-  }
+  const latestNaver = Array.isArray(naverRows) && naverRows.length > 0 ? naverRows[0] : null;
+  const naverPrice = parseNumericString(latestNaver?.closePrice);
 
-  const chronological = [...rows].reverse();
-  const candles: IndexCandle[] = [];
-
-  for (const row of chronological) {
-    const open = parseNumericString(row.openPrice);
-    const high = parseNumericString(row.highPrice);
-    const low = parseNumericString(row.lowPrice);
-    const close = parseNumericString(row.closePrice);
-    const datePart = row.localTradedAt?.slice(0, 10);
-
-    if (
-      !datePart ||
-      open === null ||
-      high === null ||
-      low === null ||
-      close === null
-    ) {
-      continue;
+  if (timeframe === 'day' && Array.isArray(naverRows) && naverRows.length > 0) {
+    const chronological = [...naverRows].reverse();
+    const candles: IndexCandle[] = [];
+    for (const row of chronological) {
+      const open = parseNumericString(row.openPrice);
+      const high = parseNumericString(row.highPrice);
+      const low = parseNumericString(row.lowPrice);
+      const close = parseNumericString(row.closePrice);
+      const datePart = row.localTradedAt?.slice(0, 10);
+      if (!datePart || open === null || high === null || low === null || close === null) {
+        continue;
+      }
+      candles.push({
+        timestamp: Date.parse(`${datePart}T16:00:00-05:00`) / 1000,
+        label: `${datePart.slice(5, 7)}/${datePart.slice(8, 10)}`,
+        fullDate: datePart,
+        open,
+        high,
+        low,
+        close,
+      });
     }
 
-    candles.push({
-      timestamp: Date.parse(`${datePart}T16:00:00-05:00`) / 1000,
-      label: `${datePart.slice(5, 7)}/${datePart.slice(8, 10)}`,
-      fullDate: datePart,
-      open,
-      high,
-      low,
-      close,
-    });
+    if (naverPrice !== null) {
+      return {
+        ...def,
+        timeframe,
+        price: naverPrice,
+        previousClose: candles.length >= 2 ? candles[candles.length - 2].close : null,
+        change: parseNumericString(latestNaver?.compareToPreviousClosePrice),
+        changePercent: parseNumericString(latestNaver?.fluctuationsRatio),
+        dayHigh: parseNumericString(latestNaver?.highPrice),
+        dayLow: parseNumericString(latestNaver?.lowPrice),
+        tradedAtLabel: formatTradedAtLabel(latestNaver?.localTradedAt),
+        candles,
+      };
+    }
   }
 
-  const latest = rows[0];
-  const latestPrice = parseNumericString(latest?.closePrice);
-  if (latestPrice === null) {
-    throw new Error(`${def.name} 최신 시세를 파싱하지 못했습니다.`);
+  // 주봉/월봉/년봉 또는 일봉 폴백은 Yahoo Finance OHLC + 네이버 최신가 동기화
+  const yahooFallback = await fetchIndexViaYahoo(def, timeframe);
+  if (naverPrice !== null) {
+    yahooFallback.price = naverPrice;
+    yahooFallback.tradedAtLabel = formatTradedAtLabel(latestNaver?.localTradedAt);
+    if (yahooFallback.candles.length > 0) {
+      yahooFallback.candles[yahooFallback.candles.length - 1].close = naverPrice;
+    }
   }
-
-  return {
-    ...def,
-    price: latestPrice,
-    previousClose: candles.length >= 2 ? candles[candles.length - 2].close : null,
-    change: parseNumericString(latest?.compareToPreviousClosePrice),
-    changePercent: parseNumericString(latest?.fluctuationsRatio),
-    dayHigh: parseNumericString(latest?.highPrice),
-    dayLow: parseNumericString(latest?.lowPrice),
-    tradedAtLabel: formatTradedAtLabel(latest?.localTradedAt),
-    candles,
-  };
+  return yahooFallback;
 }
 
 /**
- * Yahoo Finance 폴백으로 단일 지수의 일봉(2개월) 데이터를 조회합니다.
+ * Yahoo Finance 폴백으로 지수의 일/주/월/년봉 데이터를 조회합니다.
  */
-async function fetchIndexViaYahooFallback(
+async function fetchIndexViaYahoo(
   def: MarketIndexDefinition,
-  yahooSymbol: string,
+  timeframe: IndexTimeframe,
 ): Promise<MarketIndexQuote> {
-  const { quote, rawResult } = await fetchYahooChart(yahooSymbol, '1d', '2mo');
+  const interval =
+    timeframe === 'week' ? '1wk' : timeframe === 'month' || timeframe === 'year' ? '1mo' : '1d';
+  const range =
+    timeframe === 'week'
+      ? '1y'
+      : timeframe === 'month'
+        ? '3y'
+        : timeframe === 'year'
+          ? '10y'
+          : '2mo';
+
+  const { quote, rawResult } = await fetchYahooChart(def.yahooSymbol, interval, range);
   if (!quote) {
     return {
       ...def,
+      timeframe,
       price: null,
       previousClose: null,
       change: null,
@@ -483,7 +581,7 @@ async function fetchIndexViaYahooFallback(
   const timeZone = entry?.meta?.exchangeTimezoneName || def.timeZone;
   const timestamps = entry?.timestamp ?? [];
   const q = entry?.indicators?.quote?.[0];
-  const candles: IndexCandle[] = [];
+  let candles: IndexCandle[] = [];
 
   if (q) {
     for (let i = 0; i < timestamps.length; i += 1) {
@@ -504,7 +602,7 @@ async function fetchIndexViaYahooFallback(
       const { year, month, day } = formatDateInTimeZone(ts, timeZone);
       candles.push({
         timestamp: ts,
-        label: `${month}/${day}`,
+        label: timeframe === 'day' ? `${month}/${day}` : `${year.slice(2)}.${month}`,
         fullDate: `${year}-${month}-${day}`,
         open: o,
         high: h,
@@ -512,6 +610,10 @@ async function fetchIndexViaYahooFallback(
         close: c,
       });
     }
+  }
+
+  if (timeframe === 'year') {
+    candles = aggregateCandlesByYear(candles);
   }
 
   const change = quote.previousClose !== null ? quote.price - quote.previousClose : null;
@@ -522,6 +624,7 @@ async function fetchIndexViaYahooFallback(
 
   return {
     ...def,
+    timeframe,
     price: quote.price,
     previousClose: quote.previousClose,
     change,
@@ -549,10 +652,9 @@ export async function fetchUsdKrwRate(): Promise<number | null> {
 }
 
 /**
- * 주요 4대 시장 지수(코스피, 코스닥, 나스닥, 다우)의 실시간 시세 및 일봉(2개월) 데이터를 조회합니다.
- * 네이버 증권 실시간 데이터를 우선 사용하여 지연 없이 최신 지수를 반영합니다.
+ * 주요 4대 시장 지수(코스피, 코스닥, 나스닥, 다우)의 실시간 시세 및 지정 단위(일/주/월/년) 캔들을 조회합니다.
  */
-export async function fetchMarketIndices(): Promise<{
+export async function fetchMarketIndices(timeframe: IndexTimeframe = 'day'): Promise<{
   indices: MarketIndexQuote[];
   usdKrwRate: number | null;
   fetchedAt: number;
@@ -564,15 +666,17 @@ export async function fetchMarketIndices(): Promise<{
 
   const [usdKrwRate, koreanResult, nasdaqQuote, dowQuote] = await Promise.all([
     fetchUsdKrwRate(),
-    fetchKoreanIndicesFromNaver().catch(() => ({} as { KOSPI?: MarketIndexQuote; KOSDAQ?: MarketIndexQuote })),
-    fetchUsIndexFromNaver(nasdaqDef).catch(() => fetchIndexViaYahooFallback(nasdaqDef, '^IXIC')),
-    fetchUsIndexFromNaver(dowDef).catch(() => fetchIndexViaYahooFallback(dowDef, '^DJI')),
+    fetchKoreanIndicesFromNaver(timeframe).catch(
+      () => ({}) as { KOSPI?: MarketIndexQuote; KOSDAQ?: MarketIndexQuote },
+    ),
+    fetchUsIndex(nasdaqDef, timeframe).catch(() => fetchIndexViaYahoo(nasdaqDef, timeframe)),
+    fetchUsIndex(dowDef, timeframe).catch(() => fetchIndexViaYahoo(dowDef, timeframe)),
   ]);
 
   const kospiQuote =
-    koreanResult.KOSPI ?? (await fetchIndexViaYahooFallback(kospiDef, '^KS11'));
+    koreanResult.KOSPI ?? (await fetchIndexViaYahoo(kospiDef, timeframe));
   const kosdaqQuote =
-    koreanResult.KOSDAQ ?? (await fetchIndexViaYahooFallback(kosdaqDef, '^KQ11'));
+    koreanResult.KOSDAQ ?? (await fetchIndexViaYahoo(kosdaqDef, timeframe));
 
   return {
     indices: [kospiQuote, kosdaqQuote, nasdaqQuote, dowQuote],

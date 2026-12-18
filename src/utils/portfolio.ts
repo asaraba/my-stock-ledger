@@ -8,6 +8,7 @@ import type {
   SortDirection,
   SortField,
   Transaction,
+  TransactionWithPnL,
 } from '../types/stock';
 
 const EPSILON = 1e-9;
@@ -234,6 +235,84 @@ export function calculatePortfolio(
       weight,
     };
   });
+}
+
+/**
+ * 각 매수/매도 거래 건별 손익(이익/손해)을 시간순 이동평균법으로 계산합니다.
+ * - 매도(SELL): 직전 이동평균 매입단가 대비 확정 실현손익 = (매도가 - 당시 평단가) × 수량
+ * - 매수(BUY): 현재가 입력/연동 시 해당 매수가 대비 현재 평가손익 = (현재가 - 매수가) × 수량
+ */
+export function calculateTransactionsWithPnL(
+  transactions: Transaction[],
+  currentPrices: CurrentPriceMap,
+): TransactionWithPnL[] {
+  const ordered = sortTransactionsChronologically(transactions);
+  const stateMap = new Map<
+    string,
+    { quantity: number; totalCost: number; avgBuyPrice: number }
+  >();
+
+  const enriched: TransactionWithPnL[] = [];
+
+  for (const tx of ordered) {
+    const key = getPositionKey(tx.ticker, tx.currency);
+    const acc = stateMap.get(key) ?? {
+      quantity: 0,
+      totalCost: 0,
+      avgBuyPrice: 0,
+    };
+
+    const totalAmount = tx.price * tx.quantity;
+
+    if (tx.type === 'BUY') {
+      acc.totalCost += totalAmount;
+      acc.quantity += tx.quantity;
+      acc.avgBuyPrice = acc.quantity > EPSILON ? acc.totalCost / acc.quantity : 0;
+      stateMap.set(key, acc);
+
+      const savedPrice = currentPrices[key];
+      const hasCurrent =
+        typeof savedPrice === 'number' && Number.isFinite(savedPrice) && savedPrice > 0;
+      const pnlAmount = hasCurrent ? (savedPrice - tx.price) * tx.quantity : null;
+      const pnlRate =
+        hasCurrent && tx.price > EPSILON ? ((savedPrice - tx.price) / tx.price) * 100 : null;
+
+      enriched.push({
+        ...tx,
+        totalAmount,
+        pnlKind: 'UNREALIZED',
+        pnlAmount,
+        pnlRate,
+        referenceUnitPrice: hasCurrent ? savedPrice : null,
+      });
+    } else {
+      const sellQty = Math.min(tx.quantity, acc.quantity);
+      const avgCostAtSell = acc.avgBuyPrice;
+      const pnlAmount = (tx.price - avgCostAtSell) * sellQty;
+      const pnlRate =
+        avgCostAtSell > EPSILON ? ((tx.price - avgCostAtSell) / avgCostAtSell) * 100 : null;
+
+      acc.quantity -= sellQty;
+      acc.totalCost -= avgCostAtSell * sellQty;
+      if (acc.quantity <= EPSILON) {
+        acc.quantity = 0;
+        acc.totalCost = 0;
+        acc.avgBuyPrice = 0;
+      }
+      stateMap.set(key, acc);
+
+      enriched.push({
+        ...tx,
+        totalAmount,
+        pnlKind: 'REALIZED',
+        pnlAmount,
+        pnlRate,
+        referenceUnitPrice: avgCostAtSell > 0 ? avgCostAtSell : null,
+      });
+    }
+  }
+
+  return enriched.reverse();
 }
 
 /**

@@ -21,6 +21,7 @@ import {
 import { MarketIndicesPanel } from './components/MarketIndicesPanel';
 import { PortfolioTable } from './components/PortfolioTable';
 import { TransactionForm, type TransactionFormValues } from './components/TransactionForm';
+import { TransactionProfitCard } from './components/TransactionProfitCard';
 import type {
   Currency,
   CurrencyFilter,
@@ -34,12 +35,14 @@ import {
   fetchMarketIndices,
   fetchPortfolioQuotes,
   MARKET_INDICES,
+  type IndexTimeframe,
   type LiveQuoteResult,
   type MarketIndexQuote,
 } from './utils/marketData';
 import {
   calculatePortfolio,
   calculateSectorAllocations,
+  calculateTransactionsWithPnL,
   calculateUnifiedWeights,
   convertToKrw,
   createSampleTransactions,
@@ -48,7 +51,6 @@ import {
   formatNumber,
   importTransactionsFromCsv,
   sortPositions,
-  sortTransactionsChronologically,
   summarizeByCurrency,
   validateTransactionSequence,
 } from './utils/portfolio';
@@ -88,6 +90,7 @@ const NAV_ITEMS: Array<{
 function createInitialIndices(): MarketIndexQuote[] {
   return MARKET_INDICES.map((def) => ({
     ...def,
+    timeframe: 'day',
     price: null,
     previousClose: null,
     change: null,
@@ -158,6 +161,7 @@ export default function App() {
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
   const [lastQuoteSyncAt, setLastQuoteSyncAt] = useState<number | null>(null);
 
+  const [indexTimeframe, setIndexTimeframe] = useState<IndexTimeframe>('day');
   const [marketIndices, setMarketIndices] = useState<MarketIndexQuote[]>(createInitialIndices);
   const [isRefreshingIndices, setIsRefreshingIndices] = useState(false);
   const [lastIndexSyncAt, setLastIndexSyncAt] = useState<number | null>(null);
@@ -176,6 +180,7 @@ export default function App() {
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const isFetchingQuotesRef = useRef(false);
   const isFetchingIndicesRef = useRef(false);
+  const hasInitialIndexFetchRef = useRef(false);
   const lastFetchedSignatureRef = useRef<string>('');
   const nextRefreshAtRef = useRef<number>(Date.now() + AUTO_REFRESH_SECONDS * 1000);
   const allPositionsRef = useRef<PortfolioPosition[]>([]);
@@ -263,7 +268,7 @@ export default function App() {
     }
   }, []);
 
-  const refreshIndices = useCallback(async () => {
+  const refreshIndices = useCallback(async (tf: IndexTimeframe) => {
     if (isFetchingIndicesRef.current) {
       return;
     }
@@ -271,7 +276,7 @@ export default function App() {
     isFetchingIndicesRef.current = true;
     setIsRefreshingIndices(true);
     try {
-      const result = await fetchMarketIndices();
+      const result = await fetchMarketIndices(tf);
       setMarketIndices(result.indices);
       if (result.usdKrwRate !== null) {
         setUsdKrwRate(result.usdKrwRate);
@@ -282,6 +287,22 @@ export default function App() {
       setIsRefreshingIndices(false);
     }
   }, []);
+
+  // 앱 최초 진입 시 기본 일봉 1회 조회 (이후에는 버튼 클릭 시에만 수동 갱신)
+  useEffect(() => {
+    if (!hasInitialIndexFetchRef.current) {
+      hasInitialIndexFetchRef.current = true;
+      void refreshIndices('day');
+    }
+  }, [refreshIndices]);
+
+  const handleSelectTimeframe = useCallback(
+    (tf: IndexTimeframe) => {
+      setIndexTimeframe(tf);
+      void refreshIndices(tf);
+    },
+    [refreshIndices],
+  );
 
   // 보유 종목 변경 또는 자동 갱신 활성화 시 보유 종목 시세 즉시 조회
   useEffect(() => {
@@ -502,12 +523,16 @@ export default function App() {
     };
   }, [currencyFilter, krwSummary, usdSummary, allPositions, usdKrwRate]);
 
-  // 거래 내역 목록 (최신순 표시)
+  // 거래 내역 목록 (최신순 + 건별 매매 손익 계산)
+  const transactionsWithPnL = useMemo(
+    () => calculateTransactionsWithPnL(transactions, currentPrices),
+    [transactions, currentPrices],
+  );
+
   const displayedTransactions = useMemo(() => {
-    const sorted = sortTransactionsChronologically(transactions).reverse();
-    if (historyFilterCurrency === 'ALL') return sorted;
-    return sorted.filter((tx) => tx.currency === historyFilterCurrency);
-  }, [transactions, historyFilterCurrency]);
+    if (historyFilterCurrency === 'ALL') return transactionsWithPnL;
+    return transactionsWithPnL.filter((tx) => tx.currency === historyFilterCurrency);
+  }, [transactionsWithPnL, historyFilterCurrency]);
 
   const showBanner = (type: 'success' | 'error', message: string) => {
     setBanner({ type, message });
@@ -1039,13 +1064,20 @@ export default function App() {
 
           {/* 메인 콘텐츠 영역 */}
           {activeMenu === 'indices' ? (
-            <div className="mx-auto max-w-3xl">
+            <div className="mx-auto max-w-3xl space-y-5">
               <MarketIndicesPanel
                 indices={marketIndices}
+                timeframe={indexTimeframe}
+                onSelectTimeframe={handleSelectTimeframe}
                 usdKrwRate={usdKrwRate}
                 isRefreshing={isRefreshingIndices}
                 lastUpdatedAt={lastIndexSyncAt}
-                onRefreshNow={() => void refreshIndices()}
+                onRefreshNow={() => void refreshIndices(indexTimeframe)}
+              />
+              <TransactionProfitCard
+                transactionsWithPnL={transactionsWithPnL}
+                krwSummary={krwSummary}
+                usdSummary={usdSummary}
               />
             </div>
           ) : (
@@ -1253,6 +1285,24 @@ export default function App() {
                                     <span className="font-semibold text-slate-800">
                                       합계 {formatCurrency(totalAmt, tx.currency)}
                                     </span>
+                                    {tx.pnlAmount !== null && (
+                                      <span
+                                        className={`font-semibold ${
+                                          tx.pnlAmount > 0
+                                            ? 'text-emerald-600'
+                                            : tx.pnlAmount < 0
+                                              ? 'text-rose-600'
+                                              : 'text-slate-500'
+                                        }`}
+                                      >
+                                        {tx.type === 'SELL' ? '실현손익 ' : '평가손익 '}
+                                        {tx.pnlAmount > 0 ? '+' : ''}
+                                        {formatCurrency(tx.pnlAmount, tx.currency)}
+                                        {tx.pnlRate !== null
+                                          ? ` (${tx.pnlRate > 0 ? '+' : ''}${tx.pnlRate.toFixed(2)}%)`
+                                          : ''}
+                                      </span>
+                                    )}
                                   </div>
 
                                   {tx.memo && (
@@ -1290,16 +1340,23 @@ export default function App() {
                 )}
               </div>
 
-              {/* 우측 주요 시장 지수 패널 (기존 AI 상담 위치) */}
+              {/* 우측 주요 시장 지수 & 거래 내역 손익 패널 */}
               {activeMenu === 'dashboard' && (
                 <div className="xl:col-span-4">
-                  <div className="xl:sticky xl:top-20">
+                  <div className="space-y-5 xl:sticky xl:top-20">
                     <MarketIndicesPanel
                       indices={marketIndices}
+                      timeframe={indexTimeframe}
+                      onSelectTimeframe={handleSelectTimeframe}
                       usdKrwRate={usdKrwRate}
                       isRefreshing={isRefreshingIndices}
                       lastUpdatedAt={lastIndexSyncAt}
-                      onRefreshNow={() => void refreshIndices()}
+                      onRefreshNow={() => void refreshIndices(indexTimeframe)}
+                    />
+                    <TransactionProfitCard
+                      transactionsWithPnL={transactionsWithPnL}
+                      krwSummary={krwSummary}
+                      usdSummary={usdSummary}
                     />
                   </div>
                 </div>

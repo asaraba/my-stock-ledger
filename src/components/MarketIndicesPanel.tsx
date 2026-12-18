@@ -1,14 +1,30 @@
 import React, { useState } from 'react';
 import { Activity, DollarSign, RefreshCw } from 'lucide-react';
-import type { IndexCandle, MarketIndexQuote } from '../utils/marketData';
+import type {
+  IndexCandle,
+  IndexTimeframe,
+  MarketIndexQuote,
+} from '../utils/marketData';
 
 interface MarketIndicesPanelProps {
   indices: MarketIndexQuote[];
+  timeframe: IndexTimeframe;
+  onSelectTimeframe: (tf: IndexTimeframe) => void;
   usdKrwRate: number | null;
   isRefreshing: boolean;
   lastUpdatedAt: number | null;
   onRefreshNow: () => void;
 }
+
+const TIMEFRAME_BUTTONS: Array<{
+  value: IndexTimeframe;
+  label: string;
+}> = [
+  { value: 'day', label: '일봉' },
+  { value: 'week', label: '주봉' },
+  { value: 'month', label: '월봉' },
+  { value: 'year', label: '년봉' },
+];
 
 function formatIndexNumber(value: number): string {
   return value.toLocaleString('ko-KR', {
@@ -28,7 +44,7 @@ function formatCompactAxisNumber(value: number): string {
 }
 
 /**
- * 우측 사이드바 2열 배치에 맞춘 컴팩트 일봉(SVG) 캔들 차트
+ * 우측 사이드바 2열 배치에 맞춘 컴팩트 캔들(SVG) 차트
  * - 상승(양봉): 빨간색(#ef4444) / 하락(음봉): 파란색(#2563eb)
  */
 const CompactCandlestickChart: React.FC<{
@@ -40,7 +56,7 @@ const CompactCandlestickChart: React.FC<{
   if (candles.length === 0) {
     return (
       <div className="flex h-28 items-center justify-center rounded-lg border border-dashed border-slate-200 bg-white text-[11px] text-slate-400">
-        {isLoading ? '일봉 불러오는 중...' : '새로고침을 눌러 일봉을 조회하세요'}
+        {isLoading ? '차트 불러오는 중...' : '버튼을 눌러 차트를 조회하세요'}
       </div>
     );
   }
@@ -120,7 +136,7 @@ const CompactCandlestickChart: React.FC<{
         onMouseLeave={() => setHoveredIdx(null)}
         className="h-28 w-full select-none rounded-lg border border-slate-100 bg-white"
         role="img"
-        aria-label="지수 일봉 차트"
+        aria-label="지수 캔들 차트"
       >
         {yTicks.map((tick, i) => (
           <g key={i}>
@@ -217,6 +233,8 @@ const CompactCandlestickChart: React.FC<{
 
 export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
   indices,
+  timeframe,
+  onSelectTimeframe,
   usdKrwRate,
   isRefreshing,
   lastUpdatedAt,
@@ -231,7 +249,7 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
     : null;
 
   return (
-    <aside className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+    <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
       {/* 상단 헤더 */}
       <div className="border-b border-slate-100 p-3.5">
         <div className="flex items-center justify-between gap-2">
@@ -240,12 +258,7 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
               <Activity className="h-4 w-4" />
             </div>
             <div>
-              <div className="flex items-center gap-1.5">
-                <h2 className="text-sm font-bold text-slate-900">주요 시장 지수</h2>
-                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
-                  일봉 고정
-                </span>
-              </div>
+              <h2 className="text-sm font-bold text-slate-900">주요 시장 지수</h2>
               <p className="text-[11px] text-slate-500">코스피 · 코스닥 · 나스닥 · 다우</p>
             </div>
           </div>
@@ -261,18 +274,45 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
           </button>
         </div>
 
-        {/* 수동 갱신 안내 및 최근 반영 시각 */}
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-2.5 py-1.5 text-[11px]">
-          <span className="font-medium text-slate-600">
-            일봉 차트 고정 · 버튼 클릭 시에만 갱신
-          </span>
+        {/* 일봉 / 주봉 / 월봉 / 년봉 버튼 */}
+        <div className="mt-2.5 flex items-center gap-2">
+          <div
+            role="tablist"
+            aria-label="차트 봉 단위 선택"
+            className="grid flex-1 grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1"
+          >
+            {TIMEFRAME_BUTTONS.map((btn) => {
+              const active = timeframe === btn.value;
+              return (
+                <button
+                  key={btn.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onSelectTimeframe(btn.value)}
+                  className={`rounded-lg py-1.5 text-xs font-bold transition ${
+                    active
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 수동 갱신 상태 */}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-2.5 py-1.5 text-[11px]">
+          <span className="font-medium text-slate-600">클릭 시에만 즉시 갱신 (기본 일봉)</span>
           <span className="text-slate-500 tabular-nums">
-            {lastSyncLabel ? `최근 반영 ${lastSyncLabel}` : '미조회 (새로고침 클릭)'}
+            {lastSyncLabel ? `반영 ${lastSyncLabel}` : '미조회'}
           </span>
         </div>
       </div>
 
-      {/* 2개씩 나란히(2열) 일봉 캔들 차트 그리드 */}
+      {/* 2개씩 나란히(2열) 캔들 차트 그리드 */}
       <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2">
         {indices.map((idx) => (
           <article
@@ -313,7 +353,6 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
               )}
             </div>
 
-            {/* 컴팩트 일봉 캔들 차트 */}
             <CompactCandlestickChart candles={idx.candles} isLoading={isRefreshing} />
 
             {idx.error && <p className="mt-1 text-[10px] text-rose-600">{idx.error}</p>}
@@ -338,6 +377,6 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
           </span>
         </div>
       </div>
-    </aside>
+    </section>
   );
 };

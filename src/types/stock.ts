@@ -30,6 +30,14 @@ export interface Transaction {
   createdAt: number;
 }
 
+export interface TransactionWithPnL extends Transaction {
+  totalAmount: number;
+  pnlKind: 'REALIZED' | 'UNREALIZED';
+  pnlAmount: number | null;
+  pnlRate: number | null;
+  referenceUnitPrice: number | null; // 매도 시 당시 평단가, 매수 시 현재가
+}
+
 export type CurrentPriceMap = Record<string, number>;
 
 export interface PortfolioPosition {
