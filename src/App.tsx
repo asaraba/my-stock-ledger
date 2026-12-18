@@ -175,7 +175,10 @@ export default function App() {
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const isFetchingQuotesRef = useRef(false);
   const isFetchingIndicesRef = useRef(false);
+  const hasInitialIndexFetchRef = useRef(false);
   const lastFetchedSignatureRef = useRef<string>('');
+  const nextRefreshAtRef = useRef<number>(Date.now() + AUTO_REFRESH_SECONDS * 1000);
+  const allPositionsRef = useRef<PortfolioPosition[]>([]);
 
   // 거래 내역, 현재가, 자동 갱신 설정, 환율 localStorage 저장
   useEffect(() => {
@@ -218,6 +221,10 @@ export default function App() {
     [transactions, currentPrices],
   );
 
+  useEffect(() => {
+    allPositionsRef.current = allPositions;
+  }, [allPositions]);
+
   const positionsSignature = useMemo(
     () =>
       allPositions
@@ -248,6 +255,7 @@ export default function App() {
       setLiveQuotes(result.quotes);
       setQuoteErrors(result.errors);
       setLastQuoteSyncAt(result.fetchedAt);
+      nextRefreshAtRef.current = Date.now() + AUTO_REFRESH_SECONDS * 1000;
       setSecondsUntilRefresh(AUTO_REFRESH_SECONDS);
     } finally {
       isFetchingQuotesRef.current = false;
@@ -269,6 +277,7 @@ export default function App() {
         setUsdKrwRate(result.usdKrwRate);
       }
       setLastIndexSyncAt(result.fetchedAt);
+      nextRefreshAtRef.current = Date.now() + AUTO_REFRESH_SECONDS * 1000;
       setSecondsUntilRefresh(AUTO_REFRESH_SECONDS);
     } finally {
       isFetchingIndicesRef.current = false;
@@ -276,12 +285,13 @@ export default function App() {
     }
   }, []);
 
-  // 앱 최초 진입 및 자동 갱신 활성화 시 4대 주요 시장 지수 즉시 조회
+  // 앱 최초 진입 시 4대 주요 시장 지수 1회 조회
   useEffect(() => {
-    if (autoRefreshEnabled || lastIndexSyncAt === null) {
+    if (!hasInitialIndexFetchRef.current) {
+      hasInitialIndexFetchRef.current = true;
       void refreshIndices();
     }
-  }, [autoRefreshEnabled, lastIndexSyncAt, refreshIndices]);
+  }, [refreshIndices]);
 
   // 보유 종목 변경 또는 자동 갱신 활성화 시 보유 종목 시세 즉시 조회
   useEffect(() => {
@@ -294,9 +304,9 @@ export default function App() {
 
     if (lastFetchedSignatureRef.current !== positionsSignature) {
       lastFetchedSignatureRef.current = positionsSignature;
-      void refreshQuotes(allPositions);
+      void refreshQuotes(allPositionsRef.current);
     }
-  }, [autoRefreshEnabled, positionsSignature, allPositions, refreshQuotes]);
+  }, [autoRefreshEnabled, positionsSignature, refreshQuotes]);
 
   // 5분(300초) 주기 카운트다운 및 보유 종목 시세 + 4대 지수 동시 자동 업데이트
   useEffect(() => {
@@ -305,20 +315,24 @@ export default function App() {
     }
 
     const timerId = window.setInterval(() => {
-      setSecondsUntilRefresh((prev) => {
-        if (prev <= 1) {
-          void refreshIndices();
-          if (allPositions.length > 0) {
-            void refreshQuotes(allPositions);
-          }
-          return AUTO_REFRESH_SECONDS;
+      const remaining = Math.max(
+        0,
+        Math.ceil((nextRefreshAtRef.current - Date.now()) / 1000),
+      );
+      setSecondsUntilRefresh(remaining);
+
+      if (remaining === 0) {
+        nextRefreshAtRef.current = Date.now() + AUTO_REFRESH_SECONDS * 1000;
+        setSecondsUntilRefresh(AUTO_REFRESH_SECONDS);
+        void refreshIndices();
+        if (allPositionsRef.current.length > 0) {
+          void refreshQuotes(allPositionsRef.current);
         }
-        return prev - 1;
-      });
+      }
     }, 1000);
 
     return () => window.clearInterval(timerId);
-  }, [autoRefreshEnabled, allPositions, refreshIndices, refreshQuotes]);
+  }, [autoRefreshEnabled, refreshIndices, refreshQuotes]);
 
   const krwSummary = useMemo(
     () => summarizeByCurrency(allPositions, 'KRW'),
