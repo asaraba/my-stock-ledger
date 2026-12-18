@@ -21,8 +21,27 @@ export const TransactionProfitCard: React.FC<TransactionProfitCardProps> = ({
     return transactionsWithPnL.filter((tx) => tx.type === typeFilter);
   }, [transactionsWithPnL, typeFilter]);
 
-  const hasKrw = krwSummary.holdingCount > 0 || krwSummary.totalRealizedPnL !== 0;
-  const hasUsd = usdSummary.holdingCount > 0 || usdSummary.totalRealizedPnL !== 0;
+  const realizedTotals = useMemo(() => {
+    let krw = 0;
+    let usd = 0;
+    let hasKrwSell = false;
+    let hasUsdSell = false;
+
+    for (const tx of transactionsWithPnL) {
+      if (tx.type !== 'SELL' || tx.pnlAmount === null) continue;
+      if (tx.currency === 'KRW') {
+        krw += tx.pnlAmount;
+        hasKrwSell = true;
+      } else {
+        usd += tx.pnlAmount;
+        hasUsdSell = true;
+      }
+    }
+    return { krw, usd, hasKrwSell, hasUsdSell };
+  }, [transactionsWithPnL]);
+
+  const hasKrw = krwSummary.holdingCount > 0 || realizedTotals.hasKrwSell;
+  const hasUsd = usdSummary.holdingCount > 0 || realizedTotals.hasUsdSell;
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -75,29 +94,29 @@ export const TransactionProfitCard: React.FC<TransactionProfitCardProps> = ({
                 {hasKrw && (
                   <div
                     className={
-                      krwSummary.totalRealizedPnL > 0
+                      realizedTotals.krw > 0
                         ? 'text-emerald-600'
-                        : krwSummary.totalRealizedPnL < 0
+                        : realizedTotals.krw < 0
                           ? 'text-rose-600'
                           : 'text-slate-700'
                     }
                   >
-                    {krwSummary.totalRealizedPnL > 0 ? '+' : ''}
-                    {formatCurrency(krwSummary.totalRealizedPnL, 'KRW')}
+                    {realizedTotals.krw > 0 ? '+' : ''}
+                    {formatCurrency(realizedTotals.krw, 'KRW')}
                   </div>
                 )}
                 {hasUsd && (
                   <div
                     className={
-                      usdSummary.totalRealizedPnL > 0
+                      realizedTotals.usd > 0
                         ? 'text-emerald-600'
-                        : usdSummary.totalRealizedPnL < 0
+                        : realizedTotals.usd < 0
                           ? 'text-rose-600'
                           : 'text-slate-700'
                     }
                   >
-                    {usdSummary.totalRealizedPnL > 0 ? '+' : ''}
-                    {formatCurrency(usdSummary.totalRealizedPnL, 'USD')}
+                    {realizedTotals.usd > 0 ? '+' : ''}
+                    {formatCurrency(realizedTotals.usd, 'USD')}
                   </div>
                 )}
               </div>

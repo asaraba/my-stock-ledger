@@ -59,7 +59,8 @@ const TRANSACTIONS_STORAGE_KEY = 'stock_ledger_transactions_v1';
 const CURRENT_PRICES_STORAGE_KEY = 'stock_ledger_current_prices_v1';
 const AUTO_REFRESH_STORAGE_KEY = 'stock_ledger_auto_refresh_v1';
 const FX_RATE_STORAGE_KEY = 'stock_ledger_fx_rate_v1';
-const AUTO_REFRESH_SECONDS = 5 * 60; // 5분마다 실시간 종목 시세·환율·주요 지수 갱신
+const MANUAL_INDICES_STORAGE_KEY = 'stock_ledger_manual_indices_v1';
+const AUTO_REFRESH_SECONDS = 5 * 60; // 보유 종목 시세 5분 자동 갱신 (주요 시장 지수는 수동 클릭 전용)
 
 const SECTOR_COLORS = [
   '#4f46e5',
@@ -100,6 +101,49 @@ function createInitialIndices(): MarketIndexQuote[] {
     tradedAtLabel: null,
     candles: [],
   }));
+}
+
+interface StoredManualIndices {
+  timeframe: IndexTimeframe;
+  indices: MarketIndexQuote[];
+  usdKrwRate: number | null;
+  fetchedAt: number | null;
+}
+
+function loadStoredManualIndices(): StoredManualIndices {
+  try {
+    const raw = localStorage.getItem(MANUAL_INDICES_STORAGE_KEY);
+    if (!raw) {
+      return {
+        timeframe: 'day',
+        indices: createInitialIndices(),
+        usdKrwRate: null,
+        fetchedAt: null,
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<StoredManualIndices>;
+    return {
+      timeframe:
+        parsed.timeframe === 'day' ||
+        parsed.timeframe === 'week' ||
+        parsed.timeframe === 'month' ||
+        parsed.timeframe === 'year'
+          ? parsed.timeframe
+          : 'day',
+      indices: Array.isArray(parsed.indices) && parsed.indices.length === 4
+        ? parsed.indices
+        : createInitialIndices(),
+      usdKrwRate: typeof parsed.usdKrwRate === 'number' ? parsed.usdKrwRate : null,
+      fetchedAt: typeof parsed.fetchedAt === 'number' ? parsed.fetchedAt : null,
+    };
+  } catch {
+    return {
+      timeframe: 'day',
+      indices: createInitialIndices(),
+      usdKrwRate: null,
+      fetchedAt: null,
+    };
+  }
 }
 
 function loadStoredTransactions(): Transaction[] {
@@ -161,10 +205,20 @@ export default function App() {
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
   const [lastQuoteSyncAt, setLastQuoteSyncAt] = useState<number | null>(null);
 
-  const [indexTimeframe, setIndexTimeframe] = useState<IndexTimeframe>('day');
-  const [marketIndices, setMarketIndices] = useState<MarketIndexQuote[]>(createInitialIndices);
+  const initialManualIndices = useMemo(() => loadStoredManualIndices(), []);
+  const [indexTimeframe, setIndexTimeframe] = useState<IndexTimeframe>(
+    initialManualIndices.timeframe,
+  );
+  const [marketIndices, setMarketIndices] = useState<MarketIndexQuote[]>(
+    initialManualIndices.indices,
+  );
+  const [indexUsdKrwRate, setIndexUsdKrwRate] = useState<number | null>(
+    initialManualIndices.usdKrwRate,
+  );
   const [isRefreshingIndices, setIsRefreshingIndices] = useState(false);
-  const [lastIndexSyncAt, setLastIndexSyncAt] = useState<number | null>(null);
+  const [lastIndexSyncAt, setLastIndexSyncAt] = useState<number | null>(
+    initialManualIndices.fetchedAt,
+  );
 
   const [secondsUntilRefresh, setSecondsUntilRefresh] = useState<number>(AUTO_REFRESH_SECONDS);
 
@@ -180,7 +234,6 @@ export default function App() {
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const isFetchingQuotesRef = useRef(false);
   const isFetchingIndicesRef = useRef(false);
-  const hasInitialIndexFetchRef = useRef(false);
   const lastFetchedSignatureRef = useRef<string>('');
   const nextRefreshAtRef = useRef<number>(Date.now() + AUTO_REFRESH_SECONDS * 1000);
   const allPositionsRef = useRef<PortfolioPosition[]>([]);
@@ -279,23 +332,30 @@ export default function App() {
       const result = await fetchMarketIndices(tf);
       setMarketIndices(result.indices);
       if (result.usdKrwRate !== null) {
+        setIndexUsdKrwRate(result.usdKrwRate);
         setUsdKrwRate(result.usdKrwRate);
       }
       setLastIndexSyncAt(result.fetchedAt);
+      try {
+        localStorage.setItem(
+          MANUAL_INDICES_STORAGE_KEY,
+          JSON.stringify({
+            timeframe: tf,
+            indices: result.indices,
+            usdKrwRate: result.usdKrwRate,
+            fetchedAt: result.fetchedAt,
+          }),
+        );
+      } catch {
+        // 스토리지 예외 무시
+      }
     } finally {
       isFetchingIndicesRef.current = false;
       setIsRefreshingIndices(false);
     }
   }, []);
 
-  // 앱 최초 진입 시 기본 일봉 1회 조회 (이후에는 버튼 클릭 시에만 수동 갱신)
-  useEffect(() => {
-    if (!hasInitialIndexFetchRef.current) {
-      hasInitialIndexFetchRef.current = true;
-      void refreshIndices('day');
-    }
-  }, [refreshIndices]);
-
+  // 주요 시장 지수는 사용자가 버튼을 클릭했을 때만 수동 갱신 (자동 호출 없음)
   const handleSelectTimeframe = useCallback(
     (tf: IndexTimeframe) => {
       setIndexTimeframe(tf);
@@ -1069,7 +1129,7 @@ export default function App() {
                 indices={marketIndices}
                 timeframe={indexTimeframe}
                 onSelectTimeframe={handleSelectTimeframe}
-                usdKrwRate={usdKrwRate}
+                usdKrwRate={indexUsdKrwRate}
                 isRefreshing={isRefreshingIndices}
                 lastUpdatedAt={lastIndexSyncAt}
                 onRefreshNow={() => void refreshIndices(indexTimeframe)}
@@ -1348,7 +1408,7 @@ export default function App() {
                       indices={marketIndices}
                       timeframe={indexTimeframe}
                       onSelectTimeframe={handleSelectTimeframe}
-                      usdKrwRate={usdKrwRate}
+                      usdKrwRate={indexUsdKrwRate}
                       isRefreshing={isRefreshingIndices}
                       lastUpdatedAt={lastIndexSyncAt}
                       onRefreshNow={() => void refreshIndices(indexTimeframe)}
