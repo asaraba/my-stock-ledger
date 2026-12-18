@@ -70,14 +70,3 @@ export interface SectorAllocation {
 export type SortField = 'amount' | 'returnRate' | 'weight' | 'ticker';
 
 export type SortDirection = 'asc' | 'desc';
-
-export type ThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh';
-
-export interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  timestamp: number;
-  thinkingLevel?: ThinkingLevel;
-  isError?: boolean;
-}

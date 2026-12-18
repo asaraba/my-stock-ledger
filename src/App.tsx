@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   BookOpen,
   CheckCircle2,
@@ -10,7 +11,6 @@ import {
   LayoutDashboard,
   Menu,
   PieChart as PieChartIcon,
-  Sparkles,
   Table2,
   Trash2,
   TrendingUp,
@@ -18,7 +18,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { AdvisorChat } from './components/AdvisorChat';
+import { MarketIndicesPanel } from './components/MarketIndicesPanel';
 import { PortfolioTable } from './components/PortfolioTable';
 import { TransactionForm, type TransactionFormValues } from './components/TransactionForm';
 import type {
@@ -30,7 +30,13 @@ import type {
   SortField,
   Transaction,
 } from './types/stock';
-import { fetchPortfolioQuotes, type LiveQuoteResult } from './utils/marketData';
+import {
+  fetchMarketIndices,
+  fetchPortfolioQuotes,
+  MARKET_INDICES,
+  type LiveQuoteResult,
+  type MarketIndexQuote,
+} from './utils/marketData';
 import {
   calculatePortfolio,
   calculateSectorAllocations,
@@ -51,7 +57,7 @@ const TRANSACTIONS_STORAGE_KEY = 'stock_ledger_transactions_v1';
 const CURRENT_PRICES_STORAGE_KEY = 'stock_ledger_current_prices_v1';
 const AUTO_REFRESH_STORAGE_KEY = 'stock_ledger_auto_refresh_v1';
 const FX_RATE_STORAGE_KEY = 'stock_ledger_fx_rate_v1';
-const AUTO_REFRESH_SECONDS = 5 * 60; // 5분마다 실시간 시장 데이터 갱신
+const AUTO_REFRESH_SECONDS = 5 * 60; // 5분마다 실시간 종목 시세·환율·주요 지수 갱신
 
 const SECTOR_COLORS = [
   '#4f46e5',
@@ -64,7 +70,7 @@ const SECTOR_COLORS = [
   '#64748b',
 ];
 
-type NavMenuKey = 'dashboard' | 'portfolio' | 'ledger' | 'sector' | 'advisor';
+type NavMenuKey = 'dashboard' | 'portfolio' | 'ledger' | 'sector' | 'indices';
 
 const NAV_ITEMS: Array<{
   key: NavMenuKey;
@@ -72,12 +78,25 @@ const NAV_ITEMS: Array<{
   desc: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { key: 'dashboard', label: '전체 대시보드', desc: '요약 · 표 · AI 상담', icon: LayoutDashboard },
+  { key: 'dashboard', label: '전체 대시보드', desc: '요약 · 표 · 시장 지수', icon: LayoutDashboard },
   { key: 'portfolio', label: '보유 포트폴리오', desc: '실시간 시세 · 수익률', icon: Table2 },
   { key: 'ledger', label: '거래 입력 · 장부', desc: '매수/매도 기록 관리', icon: BookOpen },
   { key: 'sector', label: '섹터별 비중', desc: '분야 분산 현황 차트', icon: PieChartIcon },
-  { key: 'advisor', label: 'AI 포트폴리오 상담', desc: 'gemini-4-hydrogen', icon: Sparkles },
+  { key: 'indices', label: '주요 시장 지수', desc: '코스피·코스닥·나스닥·다우', icon: Activity },
 ];
+
+function createInitialIndices(): MarketIndexQuote[] {
+  return MARKET_INDICES.map((def) => ({
+    ...def,
+    price: null,
+    previousClose: null,
+    change: null,
+    changePercent: null,
+    dayHigh: null,
+    dayLow: null,
+    marketTime: null,
+  }));
+}
 
 function loadStoredTransactions(): Transaction[] {
   try {
@@ -137,6 +156,11 @@ export default function App() {
   const [quoteErrors, setQuoteErrors] = useState<Record<string, string>>({});
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
   const [lastQuoteSyncAt, setLastQuoteSyncAt] = useState<number | null>(null);
+
+  const [marketIndices, setMarketIndices] = useState<MarketIndexQuote[]>(createInitialIndices);
+  const [isRefreshingIndices, setIsRefreshingIndices] = useState(false);
+  const [lastIndexSyncAt, setLastIndexSyncAt] = useState<number | null>(null);
+
   const [secondsUntilRefresh, setSecondsUntilRefresh] = useState<number>(AUTO_REFRESH_SECONDS);
 
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
@@ -150,6 +174,7 @@ export default function App() {
 
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const isFetchingQuotesRef = useRef(false);
+  const isFetchingIndicesRef = useRef(false);
   const lastFetchedSignatureRef = useRef<string>('');
 
   // 거래 내역, 현재가, 자동 갱신 설정, 환율 localStorage 저장
@@ -193,7 +218,6 @@ export default function App() {
     [transactions, currentPrices],
   );
 
-  // 보유 종목 목록 변경 감지를 위한 시그니처
   const positionsSignature = useMemo(
     () =>
       allPositions
@@ -231,7 +255,35 @@ export default function App() {
     }
   }, []);
 
-  // 보유 종목이 새로 추가/변경되거나 자동 갱신이 켜질 때 즉시 실제 시장 시세 및 환율 조회
+  const refreshIndices = useCallback(async () => {
+    if (isFetchingIndicesRef.current) {
+      return;
+    }
+
+    isFetchingIndicesRef.current = true;
+    setIsRefreshingIndices(true);
+    try {
+      const result = await fetchMarketIndices();
+      setMarketIndices(result.indices);
+      if (result.usdKrwRate !== null) {
+        setUsdKrwRate(result.usdKrwRate);
+      }
+      setLastIndexSyncAt(result.fetchedAt);
+      setSecondsUntilRefresh(AUTO_REFRESH_SECONDS);
+    } finally {
+      isFetchingIndicesRef.current = false;
+      setIsRefreshingIndices(false);
+    }
+  }, []);
+
+  // 앱 최초 진입 및 자동 갱신 활성화 시 4대 주요 시장 지수 즉시 조회
+  useEffect(() => {
+    if (autoRefreshEnabled || lastIndexSyncAt === null) {
+      void refreshIndices();
+    }
+  }, [autoRefreshEnabled, lastIndexSyncAt, refreshIndices]);
+
+  // 보유 종목 변경 또는 자동 갱신 활성화 시 보유 종목 시세 즉시 조회
   useEffect(() => {
     if (!autoRefreshEnabled || !positionsSignature) {
       if (!positionsSignature) {
@@ -246,16 +298,19 @@ export default function App() {
     }
   }, [autoRefreshEnabled, positionsSignature, allPositions, refreshQuotes]);
 
-  // 5분(300초) 주기 카운트다운 및 자동 시세 업데이트
+  // 5분(300초) 주기 카운트다운 및 보유 종목 시세 + 4대 지수 동시 자동 업데이트
   useEffect(() => {
-    if (!autoRefreshEnabled || allPositions.length === 0) {
+    if (!autoRefreshEnabled) {
       return;
     }
 
     const timerId = window.setInterval(() => {
       setSecondsUntilRefresh((prev) => {
         if (prev <= 1) {
-          void refreshQuotes(allPositions);
+          void refreshIndices();
+          if (allPositions.length > 0) {
+            void refreshQuotes(allPositions);
+          }
           return AUTO_REFRESH_SECONDS;
         }
         return prev - 1;
@@ -263,7 +318,7 @@ export default function App() {
     }, 1000);
 
     return () => window.clearInterval(timerId);
-  }, [autoRefreshEnabled, allPositions, refreshQuotes]);
+  }, [autoRefreshEnabled, allPositions, refreshIndices, refreshQuotes]);
 
   const krwSummary = useMemo(
     () => summarizeByCurrency(allPositions, 'KRW'),
@@ -275,13 +330,11 @@ export default function App() {
     [allPositions],
   );
 
-  // 통합 보기(ALL)용 실시간 환율 반영 비중
   const unifiedWeights = useMemo(
     () => calculateUnifiedWeights(allPositions, usdKrwRate),
     [allPositions, usdKrwRate],
   );
 
-  // 현재 선택된 통화 필터에 따른 표시 포지션
   const scopedPositions = useMemo(
     () =>
       currencyFilter === 'ALL'
@@ -298,7 +351,6 @@ export default function App() {
     [scopedPositions],
   );
 
-  // 섹터 필터가 목록에 없으면 ALL로 초기화
   useEffect(() => {
     if (sectorFilter !== 'ALL' && !availableSectors.includes(sectorFilter)) {
       setSectorFilter('ALL');
@@ -363,7 +415,6 @@ export default function App() {
       };
     }
 
-    // ALL 통합 보기
     const totalHoldings = krwSummary.holdingCount + usdSummary.holdingCount;
     const totalPriced = krwSummary.pricedCount + usdSummary.pricedCount;
     const totalSectors = new Set(allPositions.map((p) => p.sector)).size;
@@ -423,8 +474,7 @@ export default function App() {
           : hasUsd && !hasKrw
             ? formatCurrency(usdSummary.totalCost, 'USD')
             : '환율 조회 중...',
-      realizedText:
-        costParts.length > 0 ? costParts.join(' · ') : '보유 종목 없음',
+      realizedText: costParts.length > 0 ? costParts.join(' · ') : '보유 종목 없음',
       marketValueText:
         totalEvalKrw !== null
           ? formatCurrency(totalEvalKrw, 'KRW')
@@ -590,7 +640,6 @@ export default function App() {
     }
   };
 
-  // 도넛 차트용 conic-gradient 생성
   const donutGradient = useMemo(() => {
     if (sectorAllocations.length === 0) return '#e2e8f0';
     let acc = 0;
@@ -610,7 +659,7 @@ export default function App() {
   const showPortfolioSection = activeMenu === 'dashboard' || activeMenu === 'portfolio';
   const showSectorSection = activeMenu === 'dashboard' || activeMenu === 'sector';
   const showLedgerSection = activeMenu === 'dashboard' || activeMenu === 'ledger';
-  const showSummaryCards = activeMenu !== 'advisor';
+  const showSummaryCards = activeMenu !== 'indices';
 
   const formDefaultCurrency: Currency = currencyFilter === 'USD' ? 'USD' : 'KRW';
 
@@ -630,7 +679,7 @@ export default function App() {
             </div>
             <div>
               <div className="text-sm font-bold leading-tight text-slate-900">주식 가계부</div>
-              <div className="text-[11px] text-slate-500">AI 포트폴리오</div>
+              <div className="text-[11px] text-slate-500">포트폴리오 &amp; 지수</div>
             </div>
           </div>
           <button
@@ -775,10 +824,10 @@ export default function App() {
               <div>
                 <h1 className="text-lg font-bold tracking-tight text-slate-900">
                   {NAV_ITEMS.find((item) => item.key === activeMenu)?.label ??
-                    '주식 가계부 & AI 포트폴리오'}
+                    '주식 가계부 & 주요 시장 지수'}
                 </h1>
                 <p className="text-xs text-slate-500">
-                  5분 주기 실시간 시세·환율 반영 · 원화/달러 통합 및 소계 지원 · Gemini 4 Hydrogen
+                  5분 주기 실시간 시세·지수·환율 반영 · 원화/달러 통합 및 소계 지원
                 </p>
               </div>
             </div>
@@ -986,14 +1035,17 @@ export default function App() {
           )}
 
           {/* 메인 콘텐츠 영역 */}
-          {activeMenu === 'advisor' ? (
-            <div className="mx-auto max-w-4xl">
-              <AdvisorChat
-                positions={allPositions}
-                krwSummary={krwSummary}
-                usdSummary={usdSummary}
-                transactions={transactions}
+          {activeMenu === 'indices' ? (
+            <div className="mx-auto max-w-3xl">
+              <MarketIndicesPanel
+                indices={marketIndices}
                 usdKrwRate={usdKrwRate}
+                isRefreshing={isRefreshingIndices}
+                autoRefreshEnabled={autoRefreshEnabled}
+                lastUpdatedAt={lastIndexSyncAt}
+                secondsUntilRefresh={secondsUntilRefresh}
+                onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
+                onRefreshNow={() => void refreshIndices()}
               />
             </div>
           ) : (
@@ -1024,7 +1076,10 @@ export default function App() {
                     isRefreshingQuotes={isRefreshingQuotes}
                     autoRefreshEnabled={autoRefreshEnabled}
                     onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
-                    onRefreshQuotes={() => void refreshQuotes(allPositions)}
+                    onRefreshQuotes={() => {
+                      void refreshQuotes(allPositions);
+                      void refreshIndices();
+                    }}
                     lastQuoteSyncAt={lastQuoteSyncAt}
                     secondsUntilRefresh={secondsUntilRefresh}
                   />
@@ -1052,7 +1107,6 @@ export default function App() {
                       </p>
                     ) : (
                       <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-12">
-                        {/* 도넛 차트 */}
                         <div className="flex justify-center md:col-span-4">
                           <div
                             className="relative flex h-40 w-40 items-center justify-center rounded-full shadow-inner"
@@ -1067,7 +1121,6 @@ export default function App() {
                           </div>
                         </div>
 
-                        {/* 바 차트 리스트 */}
                         <div className="space-y-2.5 md:col-span-8">
                           {sectorAllocations.map((item, idx) => {
                             const color = SECTOR_COLORS[idx % SECTOR_COLORS.length];
@@ -1238,16 +1291,19 @@ export default function App() {
                 )}
               </div>
 
-              {/* 우측 AI 상담 패널 (전체 대시보드 모드) */}
+              {/* 우측 주요 시장 지수 패널 (전체 대시보드 모드) */}
               {activeMenu === 'dashboard' && (
                 <div className="xl:col-span-4">
                   <div className="xl:sticky xl:top-20">
-                    <AdvisorChat
-                      positions={allPositions}
-                      krwSummary={krwSummary}
-                      usdSummary={usdSummary}
-                      transactions={transactions}
+                    <MarketIndicesPanel
+                      indices={marketIndices}
                       usdKrwRate={usdKrwRate}
+                      isRefreshing={isRefreshingIndices}
+                      autoRefreshEnabled={autoRefreshEnabled}
+                      lastUpdatedAt={lastIndexSyncAt}
+                      secondsUntilRefresh={secondsUntilRefresh}
+                      onToggleAutoRefresh={() => setAutoRefreshEnabled((prev) => !prev)}
+                      onRefreshNow={() => void refreshIndices()}
                     />
                   </div>
                 </div>

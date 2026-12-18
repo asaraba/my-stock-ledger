@@ -7,6 +7,8 @@ export interface LiveQuoteResult {
   symbol: string;
   price: number;
   previousClose: number | null;
+  dayHigh: number | null;
+  dayLow: number | null;
   currency: string;
   marketTime: number | null;
 }
@@ -19,6 +21,31 @@ export interface BatchQuoteResult {
   fetchedAt: number;
 }
 
+export interface MarketIndexDefinition {
+  id: 'KOSPI' | 'KOSDAQ' | 'NASDAQ' | 'DOW';
+  symbol: string;
+  name: string;
+  market: 'KRX' | 'US';
+}
+
+export interface MarketIndexQuote extends MarketIndexDefinition {
+  price: number | null;
+  previousClose: number | null;
+  change: number | null;
+  changePercent: number | null;
+  dayHigh: number | null;
+  dayLow: number | null;
+  marketTime: number | null;
+  error?: string;
+}
+
+export const MARKET_INDICES: MarketIndexDefinition[] = [
+  { id: 'KOSPI', symbol: '^KS11', name: '코스피 지수', market: 'KRX' },
+  { id: 'KOSDAQ', symbol: '^KQ11', name: '코스닥 지수', market: 'KRX' },
+  { id: 'NASDAQ', symbol: '^IXIC', name: '나스닥 지수', market: 'US' },
+  { id: 'DOW', symbol: '^DJI', name: '다우 지수', market: 'US' },
+];
+
 interface YahooChartResponse {
   chart?: {
     result?: Array<{
@@ -28,6 +55,8 @@ interface YahooChartResponse {
         regularMarketPrice?: number;
         chartPreviousClose?: number;
         previousClose?: number;
+        regularMarketDayHigh?: number;
+        regularMarketDayLow?: number;
         regularMarketTime?: number;
       };
     }>;
@@ -76,8 +105,8 @@ function saveSymbolCache(cache: Record<string, string>): void {
 }
 
 /**
- * 로컬 Vite 프록시(/api/...)를 우선 호출하고, 정적 호스팅 등 프록시가 없는 환경에서는
- * 공개 CORS 프록시로 폴백해 JSON 응답을 가져옵니다.
+ * 로컬 Vite 프록시 또는 Netlify Functions 프록시(/api/...)를 우선 호출하고,
+ * 프록시가 없는 정적 호스팅 환경에서는 공개 CORS 프록시로 폴백해 JSON 응답을 가져옵니다.
  */
 async function fetchJsonWithProxyFallback<T>(localPath: string, remoteUrl: string): Promise<T> {
   try {
@@ -87,7 +116,7 @@ async function fetchJsonWithProxyFallback<T>(localPath: string, remoteUrl: strin
       return (await localRes.json()) as T;
     }
   } catch {
-    // 로컬 프록시 실패 시 폴백 시도
+    // 로컬/서버리스 프록시 실패 시 폴백 시도
   }
 
   const fallbackRes = await fetch(`https://corsproxy.io/?${encodeURIComponent(remoteUrl)}`);
@@ -125,6 +154,14 @@ async function fetchYahooChart(symbol: string): Promise<LiveQuoteResult | null> 
     symbol: meta?.symbol ?? symbol,
     price,
     previousClose: prevClose,
+    dayHigh:
+      typeof meta?.regularMarketDayHigh === 'number' && Number.isFinite(meta.regularMarketDayHigh)
+        ? meta.regularMarketDayHigh
+        : null,
+    dayLow:
+      typeof meta?.regularMarketDayLow === 'number' && Number.isFinite(meta.regularMarketDayLow)
+        ? meta.regularMarketDayLow
+        : null,
     currency: meta?.currency ?? '',
     marketTime: typeof meta?.regularMarketTime === 'number' ? meta.regularMarketTime : null,
   };
@@ -146,10 +183,74 @@ export async function fetchUsdKrwRate(): Promise<number | null> {
 }
 
 /**
+ * 주요 4대 시장 지수(코스피, 코스닥, 나스닥, 다우)의 실시간 시세를 일괄 조회합니다.
+ */
+export async function fetchMarketIndices(): Promise<{
+  indices: MarketIndexQuote[];
+  usdKrwRate: number | null;
+  fetchedAt: number;
+}> {
+  const [usdKrwRate, ...results] = await Promise.all([
+    fetchUsdKrwRate(),
+    ...MARKET_INDICES.map(async (def): Promise<MarketIndexQuote> => {
+      try {
+        const quote = await fetchYahooChart(def.symbol);
+        if (!quote) {
+          return {
+            ...def,
+            price: null,
+            previousClose: null,
+            change: null,
+            changePercent: null,
+            dayHigh: null,
+            dayLow: null,
+            marketTime: null,
+            error: '지수 데이터를 불러오지 못했습니다.',
+          };
+        }
+
+        const change =
+          quote.previousClose !== null ? quote.price - quote.previousClose : null;
+        const changePercent =
+          change !== null && quote.previousClose !== null && quote.previousClose > 0
+            ? (change / quote.previousClose) * 100
+            : null;
+
+        return {
+          ...def,
+          price: quote.price,
+          previousClose: quote.previousClose,
+          change,
+          changePercent,
+          dayHigh: quote.dayHigh,
+          dayLow: quote.dayLow,
+          marketTime: quote.marketTime,
+        };
+      } catch (err) {
+        return {
+          ...def,
+          price: null,
+          previousClose: null,
+          change: null,
+          changePercent: null,
+          dayHigh: null,
+          dayLow: null,
+          marketTime: null,
+          error: err instanceof Error ? err.message : '조회 오류',
+        };
+      }
+    }),
+  ]);
+
+  return {
+    indices: results,
+    usdKrwRate,
+    fetchedAt: Date.now(),
+  };
+}
+
+/**
  * 네이버 증권 자동완성 API를 통해 한국 및 해외(미국) 종목명을 실제 시장 심볼로 변환합니다.
- * 예:
- * - KRW: "삼성전자" -> "005930.KS", "TIGER 미국S&P500" -> "360750.KS"
- * - USD: "앤트로픽" -> "ANT", "엔비디아" -> "NVDA", "애플" -> "AAPL"
  */
 async function resolveSymbolViaNaver(
   ticker: string,
@@ -184,9 +285,11 @@ async function resolveSymbolViaNaver(
       return `${chosen.code}${suffix}`;
     }
 
-    // USD: 미국(USA) 우선, 그 외 해외 상장 종목 매칭
     const foreignItems = items.filter(
-      (item) => item.nationCode !== 'KOR' && typeof item.code === 'string' && item.code.trim() !== '',
+      (item) =>
+        item.nationCode !== 'KOR' &&
+        typeof item.code === 'string' &&
+        item.code.trim() !== '',
     );
     if (foreignItems.length === 0) return null;
 
@@ -201,7 +304,6 @@ async function resolveSymbolViaNaver(
     const chosen = exact ?? pool[0];
     if (!chosen.code) return null;
 
-    // BRK.B 같은 클래스 티커를 Yahoo Finance 형식(BRK-B)으로 정규화
     return chosen.code.trim().toUpperCase().replace(/\./g, '-');
   } catch {
     return null;
@@ -265,7 +367,6 @@ export async function fetchQuoteForPosition(
     };
   };
 
-  // 1) 캐시된 시장 심볼 우선 조회
   if (cachedSymbol) {
     try {
       const hit = await trySymbol(cachedSymbol);
@@ -275,7 +376,6 @@ export async function fetchQuoteForPosition(
     }
   }
 
-  // 2) 이미 시장 접미사가 붙은 심볼 (.KS / .KQ)
   if (/\.(KS|KQ)$/i.test(trimmed)) {
     const direct = await trySymbol(trimmed.toUpperCase());
     if (direct) {
@@ -285,7 +385,6 @@ export async function fetchQuoteForPosition(
     }
   }
 
-  // 3) 한국 주식(KRW) 처리
   if (currency === 'KRW') {
     if (/^\d{6}$/.test(trimmed)) {
       for (const suffix of ['.KS', '.KQ']) {
@@ -321,8 +420,6 @@ export async function fetchQuoteForPosition(
     throw new Error(`${trimmed} (KRW) 종목 시세를 찾지 못했습니다.`);
   }
 
-  // 4) 미국/달러 주식(USD) 처리
-  // 영문 티커 직접 조회
   if (/^[A-Za-z0-9.-]{1,10}$/.test(trimmed)) {
     const directUsd = await trySymbol(trimmed.toUpperCase());
     if (directUsd) {
@@ -332,7 +429,6 @@ export async function fetchQuoteForPosition(
     }
   }
 
-  // 한글 종목명(예: 앤트로픽, 엔비디아, 애플) -> 네이버 증권 자동완성으로 미국 티커 매핑
   const naverUsdSymbol = await resolveSymbolViaNaver(trimmed, 'USD');
   if (naverUsdSymbol) {
     const res = await trySymbol(naverUsdSymbol);
@@ -343,7 +439,6 @@ export async function fetchQuoteForPosition(
     }
   }
 
-  // 폴백: Yahoo Finance 영문 검색
   const searchedUsdSymbol = await resolveSymbolViaYahooSearch(trimmed, 'USD');
   if (searchedUsdSymbol) {
     const res = await trySymbol(searchedUsdSymbol);
