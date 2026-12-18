@@ -238,9 +238,10 @@ export function calculatePortfolio(
 }
 
 /**
- * 각 매수/매도 거래 건별 손익(이익/손해)을 시간순 이동평균법으로 계산합니다.
+ * 각 매수/매도 거래 건별 손익(이익/손해)을 시간순으로 계산합니다.
  * - 매도(SELL): 직전 이동평균 매입단가 대비 확정 실현손익 = (매도가 - 당시 평단가) × 수량
- * - 매수(BUY): 현재가 입력/연동 시 해당 매수가 대비 현재 평가손익 = (현재가 - 매수가) × 수량
+ * - 매수(BUY): 이후 매도(선입선출 차감) 후 남은 잔여 수량에 대해서만 현재가 대비 평가손익을 계산합니다.
+ *   이미 전량 매도된 매수 건은 'CLOSED(매도 완료)'로 표시해 이중/오해 손익 표시를 방지합니다.
  */
 export function calculateTransactionsWithPnL(
   transactions: Transaction[],
@@ -249,7 +250,12 @@ export function calculateTransactionsWithPnL(
   const ordered = sortTransactionsChronologically(transactions);
   const stateMap = new Map<
     string,
-    { quantity: number; totalCost: number; avgBuyPrice: number }
+    {
+      quantity: number;
+      totalCost: number;
+      avgBuyPrice: number;
+      buyLots: Array<{ index: number; remaining: number }>;
+    }
   >();
 
   const enriched: TransactionWithPnL[] = [];
@@ -260,6 +266,7 @@ export function calculateTransactionsWithPnL(
       quantity: 0,
       totalCost: 0,
       avgBuyPrice: 0,
+      buyLots: [],
     };
 
     const totalAmount = tx.price * tx.quantity;
@@ -268,22 +275,19 @@ export function calculateTransactionsWithPnL(
       acc.totalCost += totalAmount;
       acc.quantity += tx.quantity;
       acc.avgBuyPrice = acc.quantity > EPSILON ? acc.totalCost / acc.quantity : 0;
-      stateMap.set(key, acc);
 
-      const savedPrice = currentPrices[key];
-      const hasCurrent =
-        typeof savedPrice === 'number' && Number.isFinite(savedPrice) && savedPrice > 0;
-      const pnlAmount = hasCurrent ? (savedPrice - tx.price) * tx.quantity : null;
-      const pnlRate =
-        hasCurrent && tx.price > EPSILON ? ((savedPrice - tx.price) / tx.price) * 100 : null;
+      const idx = enriched.length;
+      acc.buyLots.push({ index: idx, remaining: tx.quantity });
+      stateMap.set(key, acc);
 
       enriched.push({
         ...tx,
         totalAmount,
         pnlKind: 'UNREALIZED',
-        pnlAmount,
-        pnlRate,
-        referenceUnitPrice: hasCurrent ? savedPrice : null,
+        pnlAmount: null,
+        pnlRate: null,
+        remainingQuantity: tx.quantity,
+        referenceUnitPrice: null,
       });
     } else {
       const sellQty = Math.min(tx.quantity, acc.quantity);
@@ -291,6 +295,17 @@ export function calculateTransactionsWithPnL(
       const pnlAmount = (tx.price - avgCostAtSell) * sellQty;
       const pnlRate =
         avgCostAtSell > EPSILON ? ((tx.price - avgCostAtSell) / avgCostAtSell) * 100 : null;
+
+      // 선입선출(FIFO) 방식으로 매수 건의 잔여 수량 차감
+      let toConsume = sellQty;
+      for (const lot of acc.buyLots) {
+        if (toConsume <= EPSILON) break;
+        if (lot.remaining <= EPSILON) continue;
+        const used = Math.min(lot.remaining, toConsume);
+        lot.remaining = Math.max(0, lot.remaining - used);
+        toConsume -= used;
+        enriched[lot.index].remainingQuantity = lot.remaining <= EPSILON ? 0 : lot.remaining;
+      }
 
       acc.quantity -= sellQty;
       acc.totalCost -= avgCostAtSell * sellQty;
@@ -307,8 +322,33 @@ export function calculateTransactionsWithPnL(
         pnlKind: 'REALIZED',
         pnlAmount,
         pnlRate,
+        remainingQuantity: null,
         referenceUnitPrice: avgCostAtSell > 0 ? avgCostAtSell : null,
       });
+    }
+  }
+
+  // 미매도 잔여 수량이 남은 매수 건에 대해서만 현재가 대비 평가손익 반영
+  for (const item of enriched) {
+    if (item.type !== 'BUY') continue;
+    const rem = item.remainingQuantity ?? 0;
+    if (rem <= EPSILON) {
+      item.pnlKind = 'CLOSED';
+      item.pnlAmount = null;
+      item.pnlRate = null;
+      item.remainingQuantity = 0;
+      continue;
+    }
+
+    const key = getPositionKey(item.ticker, item.currency);
+    const savedPrice = currentPrices[key];
+    const hasCurrent =
+      typeof savedPrice === 'number' && Number.isFinite(savedPrice) && savedPrice > 0;
+    if (hasCurrent) {
+      item.pnlKind = 'UNREALIZED';
+      item.pnlAmount = (savedPrice - item.price) * rem;
+      item.pnlRate = item.price > EPSILON ? ((savedPrice - item.price) / item.price) * 100 : null;
+      item.referenceUnitPrice = savedPrice;
     }
   }
 

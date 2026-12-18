@@ -217,7 +217,11 @@ export const TransactionProfitCard: React.FC<TransactionProfitCardProps> = ({
                   </div>
 
                   <div className="shrink-0 text-right tabular-nums">
-                    {pnl !== null ? (
+                    {tx.pnlKind === 'CLOSED' ? (
+                      <span className="rounded-md bg-slate-200/70 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                        매도 완료
+                      </span>
+                    ) : pnl !== null ? (
                       <>
                         <div className={`font-bold ${pnlColor}`}>
                           {pnl > 0 ? '+' : ''}

@@ -32,9 +32,10 @@ export interface Transaction {
 
 export interface TransactionWithPnL extends Transaction {
   totalAmount: number;
-  pnlKind: 'REALIZED' | 'UNREALIZED';
+  pnlKind: 'REALIZED' | 'UNREALIZED' | 'CLOSED';
   pnlAmount: number | null;
   pnlRate: number | null;
+  remainingQuantity: number | null; // 매수 건 중 미매도 잔여 수량
   referenceUnitPrice: number | null; // 매도 시 당시 평단가, 매수 시 현재가
 }
 

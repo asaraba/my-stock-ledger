@@ -1345,7 +1345,11 @@ export default function App() {
                                     <span className="font-semibold text-slate-800">
                                       합계 {formatCurrency(totalAmt, tx.currency)}
                                     </span>
-                                    {tx.pnlAmount !== null && (
+                                    {tx.pnlKind === 'CLOSED' ? (
+                                      <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                        매도 완료
+                                      </span>
+                                    ) : tx.pnlAmount !== null ? (
                                       <span
                                         className={`font-semibold ${
                                           tx.pnlAmount > 0
@@ -1362,7 +1366,7 @@ export default function App() {
                                           ? ` (${tx.pnlRate > 0 ? '+' : ''}${tx.pnlRate.toFixed(2)}%)`
                                           : ''}
                                       </span>
-                                    )}
+                                    ) : null}
                                   </div>
 
                                   {tx.memo && (
