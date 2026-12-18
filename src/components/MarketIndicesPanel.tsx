@@ -4,8 +4,6 @@ import {
   DollarSign,
   Radio,
   RefreshCw,
-  TrendingDown,
-  TrendingUp,
 } from 'lucide-react';
 import type {
   IndexCandle,
@@ -351,16 +349,7 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
 
       {/* 2개씩 나란히(2열) 컴팩트 캔들 차트 그리드 */}
       <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2">
-        {indices.map((idx) => {
-          const isUp = (idx.change ?? 0) > 0;
-          const isDown = (idx.change ?? 0) < 0;
-          const changeColor = isUp
-            ? 'text-rose-600'
-            : isDown
-              ? 'text-blue-600'
-              : 'text-slate-500';
-
-          return (
+        {indices.map((idx) => (
             <article
               key={idx.id}
               className="rounded-xl border border-slate-200/90 bg-slate-50/50 p-2.5 transition hover:border-indigo-200"
@@ -385,22 +374,9 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
 
                 {idx.price !== null ? (
                   <div className="text-right tabular-nums">
-                    <div className="text-xs font-bold text-slate-900">
+                    <div className="text-sm font-bold text-slate-900">
                       {formatIndexNumber(idx.price)}
                     </div>
-                    {idx.changePercent !== null && (
-                      <div
-                        className={`inline-flex items-center gap-0.5 text-[10px] font-semibold ${changeColor}`}
-                      >
-                        {isUp ? (
-                          <TrendingUp className="h-2.5 w-2.5" />
-                        ) : isDown ? (
-                          <TrendingDown className="h-2.5 w-2.5" />
-                        ) : null}
-                        {idx.changePercent > 0 ? '+' : ''}
-                        {idx.changePercent.toFixed(2)}%
-                      </div>
-                    )}
                   </div>
                 ) : (
                   <span className="text-[10px] text-slate-400">
@@ -414,8 +390,7 @@ export const MarketIndicesPanel: React.FC<MarketIndicesPanelProps> = ({
 
               {idx.error && <p className="mt-1 text-[10px] text-rose-600">{idx.error}</p>}
             </article>
-          );
-        })}
+        ))}
       </div>
 
       {/* 하단 원/달러 환율 */}
